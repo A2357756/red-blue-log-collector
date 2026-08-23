@@ -269,12 +269,16 @@
   /* 深色主題滾輪，取代瀏覽器預設的亮色滾輪（含上下箭頭按鈕），跟整頁色調
      一致——Firefox 用 scrollbar-width/scrollbar-color，Chromium 系（含投影
      用的瀏覽器多半是這類）用 ::-webkit-scrollbar。.stage-wrap 是外層容器，
-     視窗比例跟畫布不合時也可能出現捲軸，一併套用同一套樣式。 */
-  .timeline-rows, .stage-wrap { scrollbar-width: thin; scrollbar-color: var(--color-neutral-700) transparent; }
-  .timeline-rows::-webkit-scrollbar, .stage-wrap::-webkit-scrollbar { width: 8px; height: 8px; }
-  .timeline-rows::-webkit-scrollbar-track, .stage-wrap::-webkit-scrollbar-track { background: transparent; }
-  .timeline-rows::-webkit-scrollbar-thumb, .stage-wrap::-webkit-scrollbar-thumb { background: var(--color-neutral-700); border-radius: 8px; }
-  .timeline-rows::-webkit-scrollbar-thumb:hover, .stage-wrap::-webkit-scrollbar-thumb:hover { background: var(--color-neutral-600); }
+     視窗比例跟畫布不合時也可能出現捲軸；.shell-body 也套同一套——長指令
+     換行（見 .shell-body .text 的 line-clamp）之後實際佔用高度會超出
+     shellCapacity() 估計的筆數，原本用 overflow:hidden 直接裁掉會連游標
+     本身都可能被裁到看不見，改成可以捲動，捲不動的時候不會多長出捲軸
+     （auto，不是 scroll）。 */
+  .timeline-rows, .stage-wrap, .shell-body { scrollbar-width: thin; scrollbar-color: var(--color-neutral-700) transparent; }
+  .timeline-rows::-webkit-scrollbar, .stage-wrap::-webkit-scrollbar, .shell-body::-webkit-scrollbar { width: 8px; height: 8px; }
+  .timeline-rows::-webkit-scrollbar-track, .stage-wrap::-webkit-scrollbar-track, .shell-body::-webkit-scrollbar-track { background: transparent; }
+  .timeline-rows::-webkit-scrollbar-thumb, .stage-wrap::-webkit-scrollbar-thumb, .shell-body::-webkit-scrollbar-thumb { background: var(--color-neutral-700); border-radius: 8px; }
+  .timeline-rows::-webkit-scrollbar-thumb:hover, .stage-wrap::-webkit-scrollbar-thumb:hover, .shell-body::-webkit-scrollbar-thumb:hover { background: var(--color-neutral-600); }
   .t-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 132px minmax(0, 1fr) 96px; gap: 14px; align-items: center; padding: 4px 8px; border-radius: 6px; border-bottom: 1px solid var(--color-divider); white-space: nowrap; }
   /* 危險度高的攻擊——box-shadow 疊一圈亮框＋外散光，不用 border 是為了
      不影響格線寬度計算（跟其他列的 padding/寬度保持一致）。severity 是
@@ -311,7 +315,7 @@
   .shell-head { display: flex; align-items: center; gap: 14px; padding: 11.2px 22.4px; border-bottom: 1px solid; flex-shrink: 0; }
   .shell-head .dot { width: 10px; height: 10px; border-radius: 50%; }
   .shell-head .title { font-size: 21px; letter-spacing: 0.1em; }
-  .shell-body { flex: 1; min-height: 0; overflow: hidden; padding: 11.2px 22.4px; display: flex; flex-direction: column; gap: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 20px; line-height: 1.3; }
+  .shell-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 11.2px 22.4px; display: flex; flex-direction: column; gap: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 20px; line-height: 1.3; }
   .shell-body .line { display: flex; gap: 14px; white-space: nowrap; }
   .shell-body .time { color: var(--color-neutral-700); }
   /* 一行放不下就換到第二行，最多兩行——超過兩行才截斷（line-clamp）。
@@ -1602,10 +1606,18 @@
   // 占位，跟紅隊那邊 728 行的用法一樣。舊註解說「cmdlog 刻意不轉送藍隊」已
   // 經過期：seat_log_receiver.py（issue #16）上線後 blue-{a,b}-*.cmd 也會
   // 被 tail 進 normalized_events，見下面 refreshBlueShell()。
+  // .shell-body 現在可以捲動（見 CSS 端註解），host.innerHTML="" 之後
+  // scrollTop 會重置回頂端——每次重繪完都要捲到底部，不然畫面會卡在
+  // 最舊的那幾筆，看不到最新指令跟游標本身。
+  function scrollShellToBottom(host) {
+    host.scrollTop = host.scrollHeight;
+  }
+
   function renderIdleBlueShell() {
     var blueHost = document.getElementById("blue-shell");
     blueHost.innerHTML = "";
     blueHost.appendChild(shellLine("#62b0ff", BLUE_PROMPT, null, null, caretEl("#62b0ff")));
+    scrollShellToBottom(blueHost);
   }
 
   // 藍隊 Shell：真資料，跟 refreshRedShell 對稱——seat_log_receiver.py
@@ -1624,6 +1636,7 @@
         host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
       });
       host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, null, null, caretEl("#62b0ff")));
+      scrollShellToBottom(host);
     } catch (err) {
       // 靜默失敗，理由同 refreshRedShell——連線狀態已經由主要的 /analysis
       // 輪詢跟狀態列處理，這裡失敗不該讓整頁看起來掛掉。
@@ -1650,12 +1663,14 @@
         host.appendChild(shellLine("#ff6b78", RED_PROMPT, fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
       });
       host.appendChild(shellLine("#ff6b78", RED_PROMPT, null, null, caretEl("#ff6b78")));
+      scrollShellToBottom(host);
     } catch (err) {
       // 靜默失敗——連線狀態已經由主要的 /analysis 輪詢跟狀態列處理，這裡
       // 失敗不該讓整頁看起來掛掉，退回單純游標。
       var host = document.getElementById("red-shell");
       host.innerHTML = "";
       host.appendChild(shellLine("#ff6b78", RED_PROMPT, null, null, caretEl("#ff6b78")));
+      scrollShellToBottom(host);
     }
   }
 
