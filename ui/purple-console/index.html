@@ -299,13 +299,14 @@
   .t-row .miss .txt { font-size: 21px; color: #ff9aa4; }
   .t-row .latency { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 21px; text-align: right; color: var(--color-neutral-400); }
 
-  /* issue #53：桑基圖面板夾在紅／藍 Shell 中間，欄寬比例直接照抄
-     .board-row（430px／彈性中欄／430px）——桑基圖跟時間軸一樣是這一列
-     的視覺主角，兩側 Shell 縮到跟上面 RED/BLUE 面板同寬，不再是原本
-     平分剩餘空間的窄版中欄。Shell 變窄的代價用縮短 prompt 字串（見 JS
-     端 RED_PROMPT/BLUE_PROMPT）吸收，不縮字級（字級是投影可讀性特意
-     調的）。 */
-  .shell-row { display: grid; grid-template-columns: 430px minmax(0, 1fr) 430px; gap: 22.4px; flex: 1; min-height: 0; }
+  /* issue #53：桑基圖面板夾在紅／藍 Shell 中間。原本直接照抄 .board-row
+     （430px／彈性中欄／430px）比例，實測發現真實指令較長時兩側 Shell
+     太擠（長指令被裁得只剩開頭）——改成兩側 Shell／中間桑基圖 = 1fr／
+     1.33fr（使用者確認的比例，桑基圖比單側 Shell 寬約 1/3），兩側各自
+     比原本的 430px 寬（約 543px），桑基圖比原本的彈性寬度窄（約
+     722px）。用 fr 而不是寫死 px——比例才會跟著欄位 gap／面板 padding
+     自動重算，不用手動解方程式换算成 px。 */
+  .shell-row { display: grid; grid-template-columns: 1fr 1.33fr 1fr; gap: 22.4px; flex: 1; min-height: 0; }
   .shell { display: flex; flex-direction: column; min-height: 0; border-radius: 14px; background: #0d0f19; overflow: hidden; }
   .shell-head { display: flex; align-items: center; gap: 14px; padding: 11.2px 22.4px; border-bottom: 1px solid; flex-shrink: 0; }
   .shell-head .dot { width: 10px; height: 10px; border-radius: 50%; }
@@ -444,7 +445,7 @@
       </div>
       <div class="panel-empty" id="sankey-empty">目前無對局中</div>
       <div class="sankey-view" id="sankey-view" hidden>
-        <svg id="sankey-svg" viewBox="0 0 900 310" preserveAspectRatio="none"></svg>
+        <svg id="sankey-svg" viewBox="0 0 670 310" preserveAspectRatio="none"></svg>
       </div>
     </div>
 
@@ -668,12 +669,12 @@
     };
   }
 
-  // viewBox 尺寸跟著面板實際比例調過——桑基圖面板現在是 .shell-row 的
-  // 彈性中欄（跟 .board-row 的時間軸同一種寬版佔比，見 CSS 端註解），
-  // 實際渲染框大略是 900×310 這個比例（寬版面板扣掉 padding/panel-head
-  // 之後量出來的），SVG 用 preserveAspectRatio="none" 拉伸填滿——viewBox
-  // 比例越接近真實渲染框，文字/線條被非等比拉伸變形的程度越小。
-  var SANKEY_VIEW_W = 900;
+  // viewBox 尺寸跟著面板實際比例調過——.shell-row 欄寬比例是 1fr／
+  // 1.33fr／1fr（issue #53 使用者確認過，桑基圖比單側 Shell 寬約 1/3），
+  // 實際渲染框大略是 670×310 這個比例（扣掉 padding/panel-head 之後量
+  // 出來的），SVG 用 preserveAspectRatio="none" 拉伸填滿——viewBox 比例
+  // 越接近真實渲染框，文字/線條被非等比拉伸變形的程度越小。
+  var SANKEY_VIEW_W = 670;
   var SANKEY_VIEW_H = 310;
   var SANKEY_NODE_GAP = 5; // 同欄節點之間的間距（viewBox 座標系）
   // 上邊界留比較多空間（46，不是單純的版面 padding）——是特地留給起點
@@ -683,13 +684,11 @@
   // 四欄：紅隊攻擊源／技術類型／有沒有被抓到／怎麼抓到的——x 座標／
   // 節點寬度／標籤畫法都改成陣列，drawColumn 依欄序索引取用，欄數以後
   // 要再調整（例如真的把層級接回來）不用整段重寫。
-  // 起點欄改成貼近左邊界——標籤現在是獨立標題列（見 renderSankey），
-  // 不再掛在起點節點旁邊，不需要再留一大段左邊界當標籤跑道。省下來的
-  // 寬度分給後面三欄，欄距重新拉開。結果／方式欄的節點寬度是照標籤＋
-  // 筆數併成一行後量出來的（如「有比對但未告警（N 筆）」實測要接近
-  // 170px 才裝得下），不是隨便抓的數字。
-  var SANKEY_COL_X = [20, 190, 440, 730];
-  var SANKEY_NODE_W = [24, 14, 190, 140]; // 起點：單一節點的粗幹，故意比技術細長條寬一點
+  // 欄位座標／寬度都是原本 900 寬版設計（viewBox 縮到 670 之前）按比例
+  // （×670/900≈0.744）縮小過的，不是重新設計——維持原本欄距/相對大小
+  // 的排版邏輯，只是整體窄了一截。
+  var SANKEY_COL_X = [15, 141, 327, 543];
+  var SANKEY_NODE_W = [18, 10, 141, 104]; // 起點：單一節點的粗幹，故意比技術細長條寬一點
   var SANKEY_LABEL_SIDE = ["none", "left", "center", "center"]; // 起點欄不畫逐節點標籤，改畫獨立標題列（見 renderSankey）
 
   function svgEl(tag, attrs) {
