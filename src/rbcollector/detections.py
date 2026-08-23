@@ -78,10 +78,11 @@ class DetectionRule:
     threshold: int = 0  # 窗內累計次數要 > threshold 才算命中
 
 
-#: 總共 14 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
-#: 11 條，關鍵字大致都對得上真實用法——除了 webshell 規則太窄；另外
-#: 補了 3 條前端 TECHNIQUE_LABELS 早就定義、但完全沒有規則會產生的
-#: 技術標籤，見下方 T1595/T1021/T1048）。
+#: 總共 16 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
+#: 11 條，關鍵字大致都對得上真實用法——除了 webshell 規則太窄；另外補
+#: 了 T1595/T1021/T1048 三條前端 TECHNIQUE_LABELS 早就定義、但完全沒有
+#: 規則會產生的技術標籤，跟對照藍隊教練手冊 7 項檢查後發現漏接的
+#: T1611 容器逃逸，外加 T1005 補上 .env 這個關鍵字）。
 DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1190 Exploit Public-Facing Application：自動化 SQLi 工具
     DetectionRule("sqli-injection-burst", "T1190", "high", _message_contains("sqlmap")),
@@ -132,9 +133,11 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule("falco-command-exec", "T1059", "high", _any(_message_contains("python -c"), _message_contains("perl -e"))),
     # T1005 Data from Local System：讀取密碼／憑證檔案
     # （對應 Metis 藍隊第 01/02/04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證）
+    # ".env" 是 issue #53 後續補的——對應藍隊教練手冊 vuln1（.env 權限
+    # 修復），原本這條規則漏接，讀取暴露的 .env 檔案完全沒有規則涵蓋。
     DetectionRule(
         "falco-sensitive-file", "T1005", "high",
-        _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password")),
+        _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password"), _message_contains(".env")),
     ),
     # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
     # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
@@ -154,6 +157,21 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # 標籤、規則掛零的缺口。curl -T 是上傳語法（跟 T1505 用的 curl -F
     # 語法不同，不會互相搶命中）。
     DetectionRule("exfiltration-target", "T1048", "high", _any(_message_contains("scp "), _message_contains("rsync"), _message_contains("curl -t"))),
+    # T1611 Escape to Host：容器逃逸——issue #53 後續補的，對應藍隊教練
+    # 手冊 vuln7（docker socket 逃逸修復，checker.py 的隱藏加分題）——
+    # 這個場地本身就設計了這條攻擊路徑，原本完全沒有規則涵蓋。掛載
+    # docker socket 本身、或帶 --privileged 開容器、或直接把根目錄掛進
+    # 容器（"-v /:/..."）是常見的三種逃逸手法。前端 TECHNIQUE_LABELS 字典
+    # 同步補了 T1611 這個技術標籤（見 ui/purple-console/index.html），不然
+    # 這條規則命中了，時間軸/桑基圖只會顯示原始編號，不是中文標籤。
+    DetectionRule(
+        "container-escape-target", "T1611", "high",
+        _any(
+            _message_contains("docker.sock"),
+            _all(_message_contains("docker"), _message_contains("--privileged")),
+            _message_matches(r"-v\s+/:/"),
+        ),
+    ),
 )
 
 
