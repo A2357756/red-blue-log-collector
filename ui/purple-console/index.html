@@ -926,7 +926,11 @@
     "whoami", "pwd", "ls", "id", "hostname", "uname", "ifconfig", "ip",
     "ps", "who", "w", "date", "env", "history", "clear", "exit", "su",
     "sudo", "top", "netstat", "arp", "route", "mount", "df", "free",
-    "uptime", "last", "groups", "passwd", "nc", "git", "bash", "sh"
+    "uptime", "last", "groups", "passwd", "nc", "git", "bash", "sh",
+    // python／perl 單獨打（不帶參數）會直接進互動直譯器，是常見的權限
+    // 提升逃殼手法起手式（GTFOBins）——後面真正逃殼那句指令有內容/空白，
+    // 本來就不會被這個過濾條件擋到，這兩個只是保險多收一下起手式。
+    "python", "perl"
   ]);
   var SHORT_NOISE_MAX_LEN = 6;
 
