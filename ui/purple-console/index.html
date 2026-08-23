@@ -903,16 +903,35 @@
     });
   }
 
-  // issue #20 原始的雜訊判斷（純數字／同一字元重複 >=3 次），跟
-  // seat_log_receiver.py 的 is_noise() 同一套規則，只是搬到顯示層——
-  // 資料庫繼續完整存（稽核用），只在時間軸這層擋掉明顯雜訊。抓不到
-  // 打字被截斷/重複送出的殘缺片段（那是 cmdlog.sh 註解裡寫的已知限制，
-  // 不是這支要解的問題）。
+  // 這輪之前考慮過「沒被 11 條規則命中就藏起來」，跟使用者確認過**不能
+  // 這樣做**——規則集本來就不是攻擊手法全集，真的打了規則沒涵蓋到的攻擊
+  // 一樣會被這種判斷誤殺,時間軸故意保留「未被偵測」的紅色虛線就是要讓
+  // 這種落差露出來給觀眾看,不能反過來拿規則命中當雜訊判斷條件。改成只
+  // 加強雜訊判斷本身,原本的三項（純數字／同一字元重複 >=3 次）沒有動
+  // ——加一條：沒有空白、長度很短、且不是常見單字指令白名單裡的字串
+  // （像 asdf／qwe／dsaf 這種隨手打的短亂碼）。單一單字＋沒空白這個
+  // 形狀跟真實單字指令（whoami／pwd 這類偵查指令）完全一樣,純看字串
+  // 形狀分不出來,只能靠白名單排除已知真實指令,不在名單裡的短字串一律
+  // 當雜訊——這是有代價的推斷（可能誤殺白名單沒收錄到的真實短指令），
+  // 跟這頁其他雜訊/突發合併判斷同一種取捨。跟 seat_log_receiver.py 的
+  // is_noise() 不是同一支（那支是伺服器端另一層，這支純粹是顯示層，
+  // 資料庫繼續完整存）。
+  var KNOWN_SHORT_COMMANDS = new Set([
+    "whoami", "pwd", "ls", "id", "hostname", "uname", "ifconfig", "ip",
+    "ps", "who", "w", "date", "env", "history", "clear", "exit", "su",
+    "sudo", "top", "netstat", "arp", "route", "mount", "df", "free",
+    "uptime", "last", "groups", "passwd", "nc", "git", "bash", "sh"
+  ]);
+  var SHORT_NOISE_MAX_LEN = 6;
+
   function isNoiseMessage(message) {
     if (!message) return true;
     if (/^[0-9]+$/.test(message)) return true;
     var noSpace = message.replace(/ /g, String.fromCharCode());
     if (noSpace.length >= 3 && new Set(noSpace.split(String.fromCharCode())).size === 1) return true;
+    if (!/\s/.test(message) && message.length <= SHORT_NOISE_MAX_LEN && !KNOWN_SHORT_COMMANDS.has(message.toLowerCase())) {
+      return true;
+    }
     return false;
   }
 
