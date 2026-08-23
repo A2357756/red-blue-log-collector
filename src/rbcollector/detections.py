@@ -31,6 +31,7 @@ _RESPONSE_TOKENS 用同一套字串包含判斷，結論一致：規則清單不
 修復而調整，佔位資料/待真實驗證的既有警語（見上方）仍然成立。
 """
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,6 +43,13 @@ Predicate = Callable[[dict[str, Any]], bool]
 def _message_contains(needle: str) -> Predicate:
     """`message`（cmdlog 裡的原始指令文字）含 `needle` 即命中。"""
     return lambda event: needle.lower() in str(event.get("message") or "").lower()
+
+
+def _message_matches(pattern: str) -> Predicate:
+    """`message` 符合正規表示式（不分大小寫）即命中——`_message_contains()`
+    的子字串比對挑不出「檔名任意、副檔名固定」這種結構，要靠 regex。"""
+    compiled = re.compile(pattern, re.IGNORECASE)
+    return lambda event: bool(compiled.search(str(event.get("message") or "")))
 
 
 def _destination_startswith(prefix: str) -> Predicate:
@@ -70,10 +78,10 @@ class DetectionRule:
     threshold: int = 0  # 窗內累計次數要 > threshold 才算命中
 
 
-#: 總共 11 條規則（舊筆記寫「9條」——Campaign Pack v1 後來新增了 5 條
-#: campus-* 情境規則；已對照 cyber origin/master 重新確認過數量）。
-#: 比對條件是佔位用的攻擊工具/指令關鍵字猜測，見上方 module docstring
-#: 的 issue #30 警語。
+#: 總共 14 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
+#: 11 條，關鍵字大致都對得上真實用法——除了 webshell 規則太窄；另外
+#: 補了 3 條前端 TECHNIQUE_LABELS 早就定義、但完全沒有規則會產生的
+#: 技術標籤，見下方 T1595/T1021/T1048）。
 DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1190 Exploit Public-Facing Application：自動化 SQLi 工具
     DetectionRule("sqli-injection-burst", "T1190", "high", _message_contains("sqlmap")),
@@ -89,8 +97,19 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
         _all(_message_contains("ssh"), _any(_message_contains("hydra"), _message_contains("medusa"), _message_contains("ncrack"))),
         threshold=1,
     ),
-    # T1505 Server Software Component：webshell 工具或明講的 webshell 檔名
-    DetectionRule("webshell-upload-target", "T1505", "high", _any(_message_contains("weevely"), _message_contains("webshell"))),
+    # T1505 Server Software Component：webshell 工具、明講的 webshell 檔名，
+    # 或（issue #53 後續驗證發現原本太窄）curl -F 這類上傳語法裡帶
+    # `@任意檔名.php/.jsp/.asp/.aspx` 的檔案參照——真實攻擊者上傳後門
+    # 極少真的把檔名取成「webshell.php」，常見是 shell.php／cmd.php／
+    # backdoor.php／隨機檔名，只認字面上的「webshell」這個詞會漏掉這些。
+    DetectionRule(
+        "webshell-upload-target", "T1505", "high",
+        _any(
+            _message_contains("weevely"),
+            _message_contains("webshell"),
+            _message_matches(r"@[\w./-]+\.(php[3-7]?|jspx?|aspx?)\b"),
+        ),
+    ),
     # T1548 Abuse Elevation Control Mechanism：sudo 搭 find 的經典提權手法
     # （對應 Metis 藍隊第 03 關：入口帳號 sudoers 權限過大）
     DetectionRule("local-privesc-target", "T1548", "high", _all(_message_contains("sudo"), _message_contains("find"))),
@@ -117,6 +136,24 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
         "falco-sensitive-file", "T1005", "high",
         _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password")),
     ),
+    # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
+    # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
+    # nmap 掃描全部落進「未分類攻擊」。severity 定 medium（純偵查動作，
+    # 不是已經在利用漏洞），跟 account-discovery 同一個等級。
+    DetectionRule("port-scan-target", "T1595", "medium", _any(_message_contains("nmap"), _message_contains("masscan"))),
+    # T1021 Remote Services：橫向移動——同樣是前端有標籤、規則掛零的
+    # 缺口。"ssh " 帶尾隨空白是刻意的，跟 hydra 那種 "ssh://" 語法（沒有
+    # 空白）區隔開，不會跟上面的 ssh-brute-force 搶命中（這條排在後面，
+    # 就算真的重疊也是 brute-force 先贏，符合「先出現的規則優先」的既有
+    # 語意）。
+    DetectionRule(
+        "lateral-movement-target", "T1021", "medium",
+        _any(_message_contains("ssh "), _message_contains("smbclient"), _message_contains("psexec"), _message_contains("docker exec")),
+    ),
+    # T1048 Exfiltration Over Alternative Protocol：外洩——同樣是前端有
+    # 標籤、規則掛零的缺口。curl -T 是上傳語法（跟 T1505 用的 curl -F
+    # 語法不同，不會互相搶命中）。
+    DetectionRule("exfiltration-target", "T1048", "high", _any(_message_contains("scp "), _message_contains("rsync"), _message_contains("curl -t"))),
 )
 
 
