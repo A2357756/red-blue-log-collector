@@ -601,7 +601,13 @@
   // 紅隊做的」，但畫面上沒有明講，加一個單一起點節點，跟參考圖（老師
   // 報名頁的範例桑基圖）同一種「單一來源→分支」的讀法一致。
   function buildSankeyData(correlations) {
-    var rows = (correlations || []).filter(function (c) { return c.red; });
+    // 跟時間軸同一套過濾（先合併短時間窗突發、再擋掉雜訊短亂碼）——
+    // isNoiseMessage()／collapseBursts() 是同一份定義，不是另外複製一套，
+    // 兩邊過濾邏輯分開寫遲早會對不上同一份資料算出不同的數字（這頁一貫
+    // 的教訓，見 buildChain 旁的說明）。
+    var rows = collapseBursts(correlations || []).filter(function (c) {
+      return c.red && !isNoiseMessage(c.red.message);
+    });
     var techCounts = {};
     var statusCounts = {};
     var methodCounts = {};
