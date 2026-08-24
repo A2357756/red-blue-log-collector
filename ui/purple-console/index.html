@@ -269,12 +269,16 @@
   /* 深色主題滾輪，取代瀏覽器預設的亮色滾輪（含上下箭頭按鈕），跟整頁色調
      一致——Firefox 用 scrollbar-width/scrollbar-color，Chromium 系（含投影
      用的瀏覽器多半是這類）用 ::-webkit-scrollbar。.stage-wrap 是外層容器，
-     視窗比例跟畫布不合時也可能出現捲軸，一併套用同一套樣式。 */
-  .timeline-rows, .stage-wrap { scrollbar-width: thin; scrollbar-color: var(--color-neutral-700) transparent; }
-  .timeline-rows::-webkit-scrollbar, .stage-wrap::-webkit-scrollbar { width: 8px; height: 8px; }
-  .timeline-rows::-webkit-scrollbar-track, .stage-wrap::-webkit-scrollbar-track { background: transparent; }
-  .timeline-rows::-webkit-scrollbar-thumb, .stage-wrap::-webkit-scrollbar-thumb { background: var(--color-neutral-700); border-radius: 8px; }
-  .timeline-rows::-webkit-scrollbar-thumb:hover, .stage-wrap::-webkit-scrollbar-thumb:hover { background: var(--color-neutral-600); }
+     視窗比例跟畫布不合時也可能出現捲軸；.shell-body 也套同一套——長指令
+     換行（見 .shell-body .text 的 line-clamp）之後實際佔用高度會超出
+     shellCapacity() 估計的筆數，原本用 overflow:hidden 直接裁掉會連游標
+     本身都可能被裁到看不見，改成可以捲動，捲不動的時候不會多長出捲軸
+     （auto，不是 scroll）。 */
+  .timeline-rows, .stage-wrap, .shell-body { scrollbar-width: thin; scrollbar-color: var(--color-neutral-700) transparent; }
+  .timeline-rows::-webkit-scrollbar, .stage-wrap::-webkit-scrollbar, .shell-body::-webkit-scrollbar { width: 8px; height: 8px; }
+  .timeline-rows::-webkit-scrollbar-track, .stage-wrap::-webkit-scrollbar-track, .shell-body::-webkit-scrollbar-track { background: transparent; }
+  .timeline-rows::-webkit-scrollbar-thumb, .stage-wrap::-webkit-scrollbar-thumb, .shell-body::-webkit-scrollbar-thumb { background: var(--color-neutral-700); border-radius: 8px; }
+  .timeline-rows::-webkit-scrollbar-thumb:hover, .stage-wrap::-webkit-scrollbar-thumb:hover, .shell-body::-webkit-scrollbar-thumb:hover { background: var(--color-neutral-600); }
   .t-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 132px minmax(0, 1fr) 96px; gap: 14px; align-items: center; padding: 4px 8px; border-radius: 6px; border-bottom: 1px solid var(--color-divider); white-space: nowrap; }
   /* 危險度高的攻擊——box-shadow 疊一圈亮框＋外散光，不用 border 是為了
      不影響格線寬度計算（跟其他列的 padding/寬度保持一致）。severity 是
@@ -299,16 +303,47 @@
   .t-row .miss .txt { font-size: 21px; color: #ff9aa4; }
   .t-row .latency { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 21px; text-align: right; color: var(--color-neutral-400); }
 
-  .shell-row { display: grid; grid-template-columns: 1fr 1fr; gap: 22.4px; flex: 1; min-height: 0; }
+  /* issue #53：桑基圖面板夾在紅／藍 Shell 中間。原本直接照抄 .board-row
+     （430px／彈性中欄／430px）比例，實測發現真實指令較長時兩側 Shell
+     太擠（長指令被裁得只剩開頭）——改成兩側 Shell／中間桑基圖 = 1fr／
+     1.33fr（使用者確認的比例，桑基圖比單側 Shell 寬約 1/3），兩側各自
+     比原本的 430px 寬（約 543px），桑基圖比原本的彈性寬度窄（約
+     722px）。用 fr 而不是寫死 px——比例才會跟著欄位 gap／面板 padding
+     自動重算，不用手動解方程式换算成 px。 */
+  .shell-row { display: grid; grid-template-columns: 1fr 1.33fr 1fr; gap: 22.4px; flex: 1; min-height: 0; }
   .shell { display: flex; flex-direction: column; min-height: 0; border-radius: 14px; background: #0d0f19; overflow: hidden; }
   .shell-head { display: flex; align-items: center; gap: 14px; padding: 11.2px 22.4px; border-bottom: 1px solid; flex-shrink: 0; }
   .shell-head .dot { width: 10px; height: 10px; border-radius: 50%; }
   .shell-head .title { font-size: 21px; letter-spacing: 0.1em; }
-  .shell-body { flex: 1; min-height: 0; overflow: hidden; padding: 11.2px 22.4px; display: flex; flex-direction: column; gap: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 20px; line-height: 1.3; }
+  .shell-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 11.2px 22.4px; display: flex; flex-direction: column; gap: 4px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 20px; line-height: 1.3; }
   .shell-body .line { display: flex; gap: 14px; white-space: nowrap; }
   .shell-body .time { color: var(--color-neutral-700); }
-  .shell-body .text { color: #d7dbe8; overflow: hidden; text-overflow: ellipsis; }
+  /* 一行放不下就換到第二行，最多兩行——超過兩行才截斷（line-clamp）。
+     .text 自己設 white-space:normal 蓋掉從 .line 繼承來的 nowrap（只影響
+     這個元素內部的文字換行，不影響 .line 本身的 flex 排列）。
+     overflow-wrap:anywhere 處理長 URL/路徑這種沒有空白可以斷行的情況，
+     不然單一個「詞」太長時瀏覽器不會斷，會直接把方塊撐寬或溢出。 */
+  .shell-body .text {
+    color: #d7dbe8;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
   .caret { width: 11px; height: 20px; animation: pulse 1.1s steps(1) infinite; }
+
+  /* issue #53：攻擊技術/偵測結果桑基圖。三段式（技術類型→有沒有被抓到
+     →怎麼抓到的），資料直接來自 /analysis 的 correlations（technique／
+     status／detection_method 三欄位，不用改後端）。手刻 SVG，跟這頁其他
+     圖形一樣沒有外部依賴（這台環境也沒裝 Node/Bun，見 issue 討論）。
+     viewBox 用 preserveAspectRatio="none" 讓 SVG 拉伸填滿面板可用空間
+     ——內部只有矩形/貝茲曲線，非等比縮放不會出現明顯變形，換來的是
+     不用另外寫 resize 邏輯去對齊面板實際尺寸（面板高度隨版面調整）。 */
+  .sankey-view { flex: 1; min-height: 0; display: flex; }
+  .sankey-view svg { flex: 1; width: 100%; height: 100%; display: block; }
 </style>
 </head>
 <body>
@@ -420,6 +455,18 @@
       </div>
       <div class="shell-body" id="red-shell"></div>
     </div>
+
+    <div class="panel" style="box-shadow:0 0 0 1px #2a2c3d;">
+      <div class="panel-head">
+        <span class="panel-tag" style="color:var(--color-accent-300);">FLOW</span>
+        <span class="panel-sub">攻擊技術 → 偵測流向</span>
+      </div>
+      <div class="panel-empty" id="sankey-empty">目前無對局中</div>
+      <div class="sankey-view" id="sankey-view" hidden>
+        <svg id="sankey-svg" viewBox="0 0 670 310" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+
     <div class="shell" style="box-shadow:0 0 0 1px #1f3450;">
       <div class="shell-head" style="background:#101c2c; border-color:#1f3450;">
         <span class="dot" style="background:#4da6ff; box-shadow:0 0 12px #4da6ff;"></span>
@@ -522,6 +569,290 @@
     return (type && EVENT_TYPE_LABELS[type]) || type || "(unclassified)";
   }
 
+  // issue #53：攻擊技術/偵測結果桑基圖，三段式（技術類型→有沒有被抓到→
+  // 怎麼抓到的）。資料完全來自這輪已經抓到的 correlations，不額外打 API。
+  //
+  // 第一段（技術類型）只算 c.red 存在的列——藍隊自主修補（c.red 是
+  // null）沒有紅隊事件可以比對技術，analysis.py 的 summarize() 本來就
+  // 只在 red 存在時才標 technique（永遠是 null），不屬於「紅隊技術類型」
+  // 這個桑基圖的範圍，整批排除，不是漏接。
+  //
+  // 第二段（有沒有被抓到）故意拆 3 個節點：hit／detection_gap／
+  // visibility_gap 各自獨立，不像時間軸把兩種 gap 合併成同一個「未被
+  // 偵測」——桑基圖要回答的問題是「哪類攻擊容易被抓/漏抓」，detection_gap
+  // （有比對到藍隊事件、但沒被標記成正式告警）跟 visibility_gap（完全
+  // 沒比對到）是不同的漏抓成因，合併會抹掉這個資訊，是這輪特地跟使用者
+  // 確認過的設計決定（跟時間軸的簡化呈現不是同一個取捨）。
+  //
+  // 第三段（怎麼抓到的）只有 hit 列才有 detection_method，且範圍限縮到
+  // alert／response 兩種——autonomous（藍隊自主修補）已經在第一段就被
+  // 排除，不會出現在這裡。alert 這條路徑目前現實中幾乎不會觸發（藍隊
+  // 沒有自動告警機制，見時間軸圖說旁的說明），節點就會是 0 筆、不顯示，
+  // 不是這支函式的 bug。
+  var SANKEY_STATUS_ORDER = ["hit", "detection_gap", "visibility_gap"];
+  var SANKEY_STATUS_LABELS = { hit: "命中", detection_gap: "有比對但未告警", visibility_gap: "完全沒比對到" };
+  // 沿用時間軸既有的紅色語意（未被偵測＝危險）；detection_gap 介於中間，
+  // 用琥珀色跟純命中(綠)/完全沒比對到(紅)區隔開。色塊本身是大面積填色
+  // （不像時間軸只是一條細 bar），原本的高飽和亮色當底色會把白色標籤
+  // 文字吃掉，改用壓暗版本——visibility_gap／alert 直接沿用這頁別處
+  // 已經在用的暗色（.breach-cell.active／.patch-cell-fill 漸層的起點
+  // 色、--color-accent-700），不是另外挑的新顏色。
+  var SANKEY_STATUS_COLORS = { hit: "#1f7a52", detection_gap: "#8a5a12", visibility_gap: "#7a1f2a" };
+  var SANKEY_METHOD_ORDER = ["alert", "response"];
+  var SANKEY_METHOD_LABELS = { alert: "即時告警", response: "事後應對" };
+  var SANKEY_METHOD_COLORS = { alert: "#1f4a70", response: "#5d5294" };
+  // 技術類型節點統一用中性色——連結（ribbon）已經照第二段的節點（真正
+  // 的「好/壞」語意）上色，技術節點本身不需要再各自配一組顏色，避免
+  // 12 種技術＋3 種結果＋2 種方式疊出一片彩虹反而看不出重點。
+  var SANKEY_TECHNIQUE_COLOR = "#b2b6ca";
+  // 起點「紅隊攻擊源」——單一節點，代表全部列出的紅隊事件，跟 RED 面板/
+  // RED SHELL 同一組紅色，讓觀眾一眼認出這是紅隊那端的主幹，後面才分支
+  // 出各種手法。
+  var SANKEY_ORIGIN_COLOR = "#ff4d5e";
+
+  function sankeyTechniqueLabel(technique) {
+    return technique ? (TECHNIQUE_LABELS[technique] || technique) : "未分類攻擊";
+  }
+
+  // 四段式：紅隊攻擊源（單一節點）→ 技術類型 → 有沒有被抓到 → 怎麼抓到的。
+  // 第一段是這輪使用者要求加回的——原本手法分類那段本身已經隱含「這都是
+  // 紅隊做的」，但畫面上沒有明講，加一個單一起點節點，跟參考圖（老師
+  // 報名頁的範例桑基圖）同一種「單一來源→分支」的讀法一致。
+  function buildSankeyData(correlations) {
+    // 跟時間軸同一套過濾（先合併短時間窗突發、再擋掉雜訊短亂碼）——
+    // isNoiseMessage()／collapseBursts() 是同一份定義，不是另外複製一套，
+    // 兩邊過濾邏輯分開寫遲早會對不上同一份資料算出不同的數字（這頁一貫
+    // 的教訓，見 buildChain 旁的說明）。
+    var rows = collapseBursts(correlations || []).filter(function (c) {
+      return c.red && !isNoiseMessage(c.red.message);
+    });
+    var techCounts = {};
+    var statusCounts = {};
+    var methodCounts = {};
+    // 巢狀物件存「誰接誰」的筆數（tech -> { status: count }、
+    // status -> { method: count }），不是拼字串 key 再 split 拆回來——
+    // 技術翻譯後的中文標籤本身可能帶空白（如「SQL 注入」「Webshell
+    // 上傳」，英文單字+中文），拿空白當分隔符會被這種標籤自己的空白
+    // 拆錯段數，讓這兩種手法的連結永遠對不到節點、被 drawLinks 悄悄
+    // 丟掉（真的撞過這個 bug：畫面上這兩條手法的連結完全消失）。巢狀
+    // 物件從結構上就不會有這個問題，不用另外挑一個「保證不會出現在
+    // 標籤裡」的分隔符去賭。
+    var link12 = {}; // tech -> { status: count }
+    var link23 = {}; // status -> { method: count }
+
+    rows.forEach(function (c) {
+      var tech = sankeyTechniqueLabel(c.technique);
+      var status = c.status;
+      techCounts[tech] = (techCounts[tech] || 0) + 1;
+      statusCounts[status] = (statusCounts[status] || 0) + 1;
+      link12[tech] = link12[tech] || {};
+      link12[tech][status] = (link12[tech][status] || 0) + 1;
+
+      if (status === "hit" && c.detection_method) {
+        var method = c.detection_method;
+        methodCounts[method] = (methodCounts[method] || 0) + 1;
+        link23[status] = link23[status] || {};
+        link23[status][method] = (link23[status][method] || 0) + 1;
+      }
+    });
+
+    var techNodes = Object.keys(techCounts)
+      .sort(function (a, b) { return techCounts[b] - techCounts[a]; })
+      .map(function (t) { return { id: t, label: t, value: techCounts[t], color: SANKEY_TECHNIQUE_COLOR }; });
+    var statusNodes = SANKEY_STATUS_ORDER.filter(function (s) { return statusCounts[s]; })
+      .map(function (s) { return { id: s, label: SANKEY_STATUS_LABELS[s], value: statusCounts[s], color: SANKEY_STATUS_COLORS[s] }; });
+    var methodNodes = SANKEY_METHOD_ORDER.filter(function (m) { return methodCounts[m]; })
+      .map(function (m) { return { id: m, label: SANKEY_METHOD_LABELS[m], value: methodCounts[m], color: SANKEY_METHOD_COLORS[m] }; });
+    // 起點永遠只有一筆（沒資料時 rows.length===0，外層 renderSankey 本來
+    // 就會整個不畫，這裡不用特別處理空陣列）。
+    var originNodes = [{ id: "origin", label: "紅隊攻擊源", value: rows.length, color: SANKEY_ORIGIN_COLOR }];
+
+    var linksOrigin = techNodes.map(function (t) {
+      // 起點→技術這條連結用紅隊自己的顏色（不是目的地顏色）——這段代表
+      // 「這些都是紅隊幹的」，跟後面兩段「連結用目的地顏色凸顯流向哪個
+      // 結果」語意不同，故意不沿用後面兩段的配色邏輯。
+      return { from: "origin", to: t.id, value: t.value, color: SANKEY_ORIGIN_COLOR };
+    });
+    var links12 = [];
+    Object.keys(link12).forEach(function (tech) {
+      Object.keys(link12[tech]).forEach(function (status) {
+        links12.push({ from: tech, to: status, value: link12[tech][status], color: SANKEY_STATUS_COLORS[status] });
+      });
+    });
+    var links23 = [];
+    Object.keys(link23).forEach(function (status) {
+      Object.keys(link23[status]).forEach(function (method) {
+        links23.push({ from: status, to: method, value: link23[status][method], color: SANKEY_METHOD_COLORS[method] });
+      });
+    });
+
+    return {
+      columns: [originNodes, techNodes, statusNodes, methodNodes],
+      linkSets: [linksOrigin, links12, links23],
+      total: rows.length
+    };
+  }
+
+  // viewBox 尺寸跟著面板實際比例調過——.shell-row 欄寬比例是 1fr／
+  // 1.33fr／1fr（issue #53 使用者確認過，桑基圖比單側 Shell 寬約 1/3），
+  // 實際渲染框大略是 670×310 這個比例（扣掉 padding/panel-head 之後量
+  // 出來的），SVG 用 preserveAspectRatio="none" 拉伸填滿——viewBox 比例
+  // 越接近真實渲染框，文字/線條被非等比拉伸變形的程度越小。
+  var SANKEY_VIEW_W = 670;
+  var SANKEY_VIEW_H = 310;
+  var SANKEY_NODE_GAP = 5; // 同欄節點之間的間距（viewBox 座標系）
+  // 上邊界留比較多空間（46，不是單純的版面 padding）——是特地留給起點
+  // 標題列（見 renderSankey 開頭畫的「紅隊攻擊源」那行）的高度，節點/
+  // 連結整個往下挪，不會跟標題疊在一起。
+  var SANKEY_TOP_PAD = 46;
+  // 四欄：紅隊攻擊源／技術類型／有沒有被抓到／怎麼抓到的——x 座標／
+  // 節點寬度／標籤畫法都改成陣列，drawColumn 依欄序索引取用，欄數以後
+  // 要再調整（例如真的把層級接回來）不用整段重寫。
+  // 欄位座標／寬度都是原本 900 寬版設計（viewBox 縮到 670 之前）按比例
+  // （×670/900≈0.744）縮小過的，不是重新設計——維持原本欄距/相對大小
+  // 的排版邏輯，只是整體窄了一截。
+  var SANKEY_COL_X = [15, 141, 327, 543];
+  var SANKEY_NODE_W = [18, 10, 141, 104]; // 起點：單一節點的粗幹，故意比技術細長條寬一點
+  var SANKEY_LABEL_SIDE = ["none", "left", "center", "center"]; // 起點欄不畫逐節點標籤，改畫獨立標題列（見 renderSankey）
+
+  function svgEl(tag, attrs) {
+    var n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+
+  // 同一欄內的節點由上往下堆疊，欄本身在可用高度內置中——欄 2（偵測
+  // 方式）通常比欄 0／1（兩者加總必定相等，見 buildSankeyData 的說明）
+  // 小很多，置中比貼齊頂端更看得出「一路收斂變窄」的漏斗形狀。
+  function sankeyLayoutColumn(nodes, pxPerUnit) {
+    var totalH = nodes.reduce(function (sum, n) { return sum + n.value * pxPerUnit; }, 0)
+      + Math.max(0, nodes.length - 1) * SANKEY_NODE_GAP;
+    var availH = SANKEY_VIEW_H - SANKEY_TOP_PAD * 2;
+    var y = SANKEY_TOP_PAD + Math.max(0, (availH - totalH) / 2);
+    return nodes.map(function (n) {
+      var h = n.value * pxPerUnit;
+      var laid = { id: n.id, label: n.label, value: n.value, color: n.color, y: y, height: h, outUsed: 0, inUsed: 0 };
+      y += h + SANKEY_NODE_GAP;
+      return laid;
+    });
+  }
+
+  // 連結（ribbon）用三次貝茲曲線的上下邊各畫一條，中點 x 對半分——標準
+  // Sankey 連結畫法，不是特例算式。
+  function sankeyRibbonPath(x0, y0, y0b, x1, y1, y1b) {
+    var xm = (x0 + x1) / 2;
+    return "M" + x0 + "," + y0 +
+      "C" + xm + "," + y0 + " " + xm + "," + y1 + " " + x1 + "," + y1 +
+      "L" + x1 + "," + y1b +
+      "C" + xm + "," + y1b + " " + xm + "," + y0b + " " + x0 + "," + y0b +
+      "Z";
+  }
+
+  // 通用 N 欄版本——欄數/連結段數由 data.columns.length 決定（目前是 4：
+  // 起點／技術／結果／方式），不寫死 3 欄，之後要調整欄位不用整段重寫。
+  function renderSankey(data) {
+    var svg = document.getElementById("sankey-svg");
+    svg.innerHTML = "";
+    var hasData = data.total > 0;
+    document.getElementById("sankey-empty").hidden = hasData;
+    document.getElementById("sankey-view").hidden = !hasData;
+    if (!hasData) return;
+
+    var columns = data.columns;
+    // 所有欄共用同一個 pxPerUnit，節點高度才能左右對齊、連結才畫得出來
+    // ——起點／技術欄加總必定相等（每一列紅隊事件都算一次），結果／
+    // 方式欄是逐段縮小的子集，用同一個 pxPerUnit 會自然置中變窄，不強行
+    // 撐滿。取「扣掉節點間距後還塞得下」的最大 pxPerUnit，所有欄取最小
+    // 值，保證節點數最多、gap 吃最多高度的那一欄也塞得下。
+    var availH = SANKEY_VIEW_H - SANKEY_TOP_PAD * 2;
+    var pxPerUnit = columns.reduce(function (min, nodes) {
+      if (!nodes.length) return min;
+      var total = nodes.reduce(function (s, n) { return s + n.value; }, 0);
+      if (!total) return min;
+      var candidate = (availH - (nodes.length - 1) * SANKEY_NODE_GAP) / total;
+      return Math.min(min, candidate);
+    }, Infinity);
+    if (!isFinite(pxPerUnit) || pxPerUnit <= 0) pxPerUnit = 1;
+
+    var laidCols = columns.map(function (col) { return sankeyLayoutColumn(col, pxPerUnit); });
+    var byIdCols = laidCols.map(function (laid) {
+      var m = {};
+      laid.forEach(function (n) { m[n.id] = n; });
+      return m;
+    });
+
+    // 起點標題列——獨立畫在最上面（SANKEY_TOP_PAD 已經把節點/連結整個
+    // 往下挪出這段空間，見常數旁註解），不是掛在起點節點旁邊逐節點畫，
+    // 讀起來像這張圖的副標題，不是某一格資料的標籤。
+    var origin = columns[0] && columns[0][0];
+    if (origin) {
+      var title = svgEl("text", { x: SANKEY_COL_X[0], y: 24, "text-anchor": "start", "dominant-baseline": "middle", fill: "#ff9aa4", "font-size": "19", "font-weight": "600" });
+      title.textContent = origin.label + "（" + origin.value + " 筆）";
+      svg.appendChild(title);
+    }
+
+    // 連結畫在節點之前，節點蓋在連結上面，交界比較乾淨。
+    var linkGroup = svgEl("g", {});
+    svg.appendChild(linkGroup);
+
+    function drawLinks(links, byIdFrom, byIdTo, x0, x1) {
+      links.forEach(function (link) {
+        var src = byIdFrom[link.from];
+        var dst = byIdTo[link.to];
+        if (!src || !dst) return;
+        var h = link.value * pxPerUnit;
+        var y0 = src.y + src.outUsed; src.outUsed += h;
+        var y1 = dst.y + dst.inUsed; dst.inUsed += h;
+        linkGroup.appendChild(svgEl("path", {
+          d: sankeyRibbonPath(x0, y0, y0 + h, x1, y1, y1 + h),
+          fill: link.color,
+          "fill-opacity": "0.32"
+        }));
+      });
+    }
+
+    // data.linkSets[i] 接的是欄 i → 欄 i+1，數量恆等於欄數減一。
+    data.linkSets.forEach(function (links, i) {
+      drawLinks(links, byIdCols[i], byIdCols[i + 1], SANKEY_COL_X[i] + SANKEY_NODE_W[i], SANKEY_COL_X[i + 1]);
+    });
+
+    // labelSide "none"：起點單一節點，不逐節點畫標籤——標題已經在上面
+    // 獨立畫過一次（見上面的 title），這裡只畫粗幹本身。"left"：技術
+    // 節點，標籤貼在細長條左邊（節點可能很薄，數量多時標籤會擠，接受
+    // 這個代價——真實場次一次通常只會用到少數幾種技法，不是 11 條規則
+    // 同時滿載）。"center"：結果/方式節點，寬版色塊本身夠大，標籤＋人數
+    // 直接疊在色塊上。
+    function drawColumn(nodes, x, width, labelSide) {
+      nodes.forEach(function (n) {
+        svg.appendChild(svgEl("rect", { x: x, y: n.y, width: width, height: Math.max(n.height, 0.5), fill: n.color }));
+        var cy = n.y + n.height / 2;
+        if (labelSide === "none") {
+          // 不畫文字，只有色塊本身。
+        } else if (labelSide === "left") {
+          // 只顯示標籤，不帶筆數——帶了筆數會讓這欄的標籤跑道越量越寬，
+          // 使用者確認過純標籤看起來比較乾淨（跟結果/方式欄不同，那兩欄
+          // 節點數少、色塊夠寬，帶筆數不會有這個問題）。
+          var t = svgEl("text", { x: x - 12, y: cy, "text-anchor": "end", "dominant-baseline": "middle", fill: "#b2b6ca", "font-size": "15" });
+          t.textContent = n.label;
+          svg.appendChild(t);
+        } else {
+          // 結果／方式節點：標籤＋筆數併成一行（跟技術節點、起點標題同一種
+          // 寫法），不再疊兩行——節點很薄時（低筆數）疊兩行會讓字距比色塊
+          // 本身還高，改一行至少維持單行的可讀高度。
+          var label = svgEl("text", { x: x + width / 2, y: cy, "text-anchor": "middle", "dominant-baseline": "middle", fill: "#e9e9ed", "font-size": "16", "font-weight": "600" });
+          label.textContent = n.label + "（" + n.value + " 筆）";
+          svg.appendChild(label);
+        }
+      });
+    }
+
+    columns.forEach(function (col, i) {
+      drawColumn(laidCols[i], SANKEY_COL_X[i], SANKEY_NODE_W[i], SANKEY_LABEL_SIDE[i]);
+    });
+  }
+
+  var EMPTY_SANKEY_DATA = { columns: [[], [], [], []], linkSets: [[], [], []], total: 0 };
+
   // 時間軸圖說四色：快速應對(綠)／延遲應對(紫)／主動修補(藍)／未被偵測
   // (紅)。detection_gap（有比對到藍隊事件，但沒被標記為正式告警）跟
   // visibility_gap（完全沒比對到）在這裡刻意當同一件事處理——藍隊終究
@@ -596,16 +927,39 @@
     });
   }
 
-  // issue #20 原始的雜訊判斷（純數字／同一字元重複 >=3 次），跟
-  // seat_log_receiver.py 的 is_noise() 同一套規則，只是搬到顯示層——
-  // 資料庫繼續完整存（稽核用），只在時間軸這層擋掉明顯雜訊。抓不到
-  // 打字被截斷/重複送出的殘缺片段（那是 cmdlog.sh 註解裡寫的已知限制，
-  // 不是這支要解的問題）。
+  // 這輪之前考慮過「沒被 11 條規則命中就藏起來」，跟使用者確認過**不能
+  // 這樣做**——規則集本來就不是攻擊手法全集，真的打了規則沒涵蓋到的攻擊
+  // 一樣會被這種判斷誤殺,時間軸故意保留「未被偵測」的紅色虛線就是要讓
+  // 這種落差露出來給觀眾看,不能反過來拿規則命中當雜訊判斷條件。改成只
+  // 加強雜訊判斷本身,原本的三項（純數字／同一字元重複 >=3 次）沒有動
+  // ——加一條：沒有空白、長度很短、且不是常見單字指令白名單裡的字串
+  // （像 asdf／qwe／dsaf 這種隨手打的短亂碼）。單一單字＋沒空白這個
+  // 形狀跟真實單字指令（whoami／pwd 這類偵查指令）完全一樣,純看字串
+  // 形狀分不出來,只能靠白名單排除已知真實指令,不在名單裡的短字串一律
+  // 當雜訊——這是有代價的推斷（可能誤殺白名單沒收錄到的真實短指令），
+  // 跟這頁其他雜訊/突發合併判斷同一種取捨。跟 seat_log_receiver.py 的
+  // is_noise() 不是同一支（那支是伺服器端另一層，這支純粹是顯示層，
+  // 資料庫繼續完整存）。
+  var KNOWN_SHORT_COMMANDS = new Set([
+    "whoami", "pwd", "ls", "id", "hostname", "uname", "ifconfig", "ip",
+    "ps", "who", "w", "date", "env", "history", "clear", "exit", "su",
+    "sudo", "top", "netstat", "arp", "route", "mount", "df", "free",
+    "uptime", "last", "groups", "passwd", "nc", "git", "bash", "sh",
+    // python／perl 單獨打（不帶參數）會直接進互動直譯器，是常見的權限
+    // 提升逃殼手法起手式（GTFOBins）——後面真正逃殼那句指令有內容/空白，
+    // 本來就不會被這個過濾條件擋到，這兩個只是保險多收一下起手式。
+    "python", "perl"
+  ]);
+  var SHORT_NOISE_MAX_LEN = 6;
+
   function isNoiseMessage(message) {
     if (!message) return true;
     if (/^[0-9]+$/.test(message)) return true;
     var noSpace = message.replace(/ /g, String.fromCharCode());
     if (noSpace.length >= 3 && new Set(noSpace.split(String.fromCharCode())).size === 1) return true;
+    if (!/\s/.test(message) && message.length <= SHORT_NOISE_MAX_LEN && !KNOWN_SHORT_COMMANDS.has(message.toLowerCase())) {
+      return true;
+    }
     return false;
   }
 
@@ -626,7 +980,15 @@
   // 過（tests/test_issue_40_metis_cmdlog_fix.py），修復前後都只在單行
   // 內容出現差異，沒有任何案例因為這次修復從多行變一行——這裡沒有東西
   // 可以簡化，維持原狀是驗證過的結論，不是漏掉沒做。
-  var BURST_WINDOW_MS = 5000;
+  //
+  // issue #53 後續：這裡本來是 3 秒，之前拿真實資料校準時發現同一次
+  // 編輯被切成 "W"／"whoami" 兩截、間隔實測 3.178 秒，卡在 3 秒窗口外
+  // 沒被合併，統計灌水，才拉到 5 秒解決（見上面「有代價的推斷」那段）。
+  // 這輪使用者知道這個歷史教訓後，仍然選擇改回 3 秒——優先權重新調整成
+  // 「寧可快速連打的不同指令被誤合併，也不要讓真實輸入被切碎誤判成多筆
+  // 紅隊行動」，等於重新打開 3.178 秒那個已知的洞，是刻意接受的取捨，
+  // 不是沒注意到這段歷史。
+  var BURST_WINDOW_MS = 3000;
 
   // 排序用的時間：優先用紅隊事件的時間，藍隊自主修補（issue #33 後續）
   // 沒有紅隊事件可以掛，退回用藍隊事件自己的時間——不能整批當成 0，
@@ -1170,14 +1532,25 @@
     renderBlueProgress(scores, totalSeats);
   }
 
-  var RED_PROMPT = "red@kali-01:~$";
-  var BLUE_PROMPT = "blue@soc-01:~$";
+  // issue #53 留言：桑基圖插進 Shell 中間會壓縮兩邊 Shell 的水平空間，
+  // 這兩串本來就是寫死的裝飾字串（跟真實席位名稱無關，純視覺），縮短
+  // 換回水平空間比縮時間戳/內容字級明顯（那兩處字級是投影可讀性特意
+  // 調的，不動）。
+  var RED_PROMPT = "r01$";
+  var BLUE_PROMPT = "b01$";
 
   // Shell 面板該顯示幾行不寫死常數——量測 .shell-body 實際能放下多少行
   // （用 CSS 算出來的 padding/line-height/gap 反推），面板高度以後因版面
   // 調整跟著變，這裡不用手動跟著猜一個新數字。舞台是固定 1920×1080 版面
   // 用 CSS transform 縮放（見 fitStage()），縮放不影響量到的 px 值，所以
   // 只要沒改版面結構，量一次就穩定，不用綁 resize 重算。
+  // 這支算的是「假設每筆歷史紀錄只佔一行」時塞得下幾筆——長指令現在會
+  // 換行到最多兩行（見 .shell-body .text 的 line-clamp），實際佔用高度
+  // 可能比這裡算出來的多。刻意不改成保守估計（假設每筆都是兩行）：那樣
+  // 平常大多數指令只有一行時，畫面會空出一大截沒用到，投影可讀性反而
+  // 變差。多算出來的部分靠 .shell-body 的 overflow:hidden 兜底裁掉，
+  // 換來的代價是最舊那幾筆偶爾會被從中間裁掉一半，不是常見情況（多數
+  // 指令沒那麼長），接受這個取捨。
   function shellCapacity(hostId) {
     var host = document.getElementById(hostId);
     var style = getComputedStyle(host);
@@ -1241,10 +1614,18 @@
   // 占位，跟紅隊那邊 728 行的用法一樣。舊註解說「cmdlog 刻意不轉送藍隊」已
   // 經過期：seat_log_receiver.py（issue #16）上線後 blue-{a,b}-*.cmd 也會
   // 被 tail 進 normalized_events，見下面 refreshBlueShell()。
+  // .shell-body 現在可以捲動（見 CSS 端註解），host.innerHTML="" 之後
+  // scrollTop 會重置回頂端——每次重繪完都要捲到底部，不然畫面會卡在
+  // 最舊的那幾筆，看不到最新指令跟游標本身。
+  function scrollShellToBottom(host) {
+    host.scrollTop = host.scrollHeight;
+  }
+
   function renderIdleBlueShell() {
     var blueHost = document.getElementById("blue-shell");
     blueHost.innerHTML = "";
     blueHost.appendChild(shellLine("#62b0ff", BLUE_PROMPT, null, null, caretEl("#62b0ff")));
+    scrollShellToBottom(blueHost);
   }
 
   // 藍隊 Shell：真資料，跟 refreshRedShell 對稱——seat_log_receiver.py
@@ -1263,6 +1644,7 @@
         host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
       });
       host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, null, null, caretEl("#62b0ff")));
+      scrollShellToBottom(host);
     } catch (err) {
       // 靜默失敗，理由同 refreshRedShell——連線狀態已經由主要的 /analysis
       // 輪詢跟狀態列處理，這裡失敗不該讓整頁看起來掛掉。
@@ -1289,12 +1671,14 @@
         host.appendChild(shellLine("#ff6b78", RED_PROMPT, fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
       });
       host.appendChild(shellLine("#ff6b78", RED_PROMPT, null, null, caretEl("#ff6b78")));
+      scrollShellToBottom(host);
     } catch (err) {
       // 靜默失敗——連線狀態已經由主要的 /analysis 輪詢跟狀態列處理，這裡
       // 失敗不該讓整頁看起來掛掉，退回單純游標。
       var host = document.getElementById("red-shell");
       host.innerHTML = "";
       host.appendChild(shellLine("#ff6b78", RED_PROMPT, null, null, caretEl("#ff6b78")));
+      scrollShellToBottom(host);
     }
   }
 
@@ -1372,6 +1756,12 @@
 
       renderTimeline(chain);
       refreshOpenTilePopup(); // 卡片還開著就跟著這輪資料重繪，不留舊清單
+      // issue #53：桑基圖跟時間軸用同一份 correlations，不額外打 API；
+      // 自己內部依 rows.length 判斷有沒有資料，不用外面的 hasData
+      // （data.red_actions 連只有藍隊自主修補、沒有真實紅隊事件的邊界
+      // 情況都算進去，跟桑基圖只看 c.red 存在的列口徑不同，見
+      // buildSankeyData 開頭註解）。
+      renderSankey(buildSankeyData(correlations));
 
       refreshRedShell(apiBase); // 獨立的 fetch，失敗不影響上面主要流程
       refreshBlueShell(apiBase); // 同上
@@ -1420,6 +1810,7 @@
 
   renderBreachPanel([]);
   renderBlueProgress([], 0);
+  renderSankey(EMPTY_SANKEY_DATA);
   renderIdleBlueShell();
   document.getElementById("red-shell").appendChild(shellLine("#ff6b78", RED_PROMPT, null, null, caretEl("#ff6b78")));
   // 「更新於」改成獨立即時時鐘（issue #29 item 4）：不綁 /analysis 輪詢
