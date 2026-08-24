@@ -1538,7 +1538,20 @@
   // 換回水平空間比縮時間戳/內容字級明顯（那兩處字級是投影可讀性特意
   // 調的，不動）。
   var RED_PROMPT = "r01$";
-  var BLUE_PROMPT = "b01$";
+  var BLUE_PROMPT = "b01$"; // source 解析不出座位時的退回值
+
+  // 藍隊 Shell 原本不分來源、全部用同一句 BLUE_PROMPT，外網（blue-a）／
+  // 內網（blue-b）兩台完全不同的機器在畫面上長得一模一樣，看不出這行
+  // 指令是哪一台打的。source 欄位本來就是 seat log 檔名（如
+  // "blue-a-01"，跟 distinctBlueSeatCount() 解析的是同一份命名慣例），
+  // 拆出 a／b＋座位編號組回 "a01$"／"b01$"，沿用上面短格式的裝飾風格
+  // （不是恢復成舊的 "blue@host:~$" 長格式），跟外網/內網攻擊拓樸格的
+  // 分法對上。解析不出來（非預期格式）才退回 BLUE_PROMPT，不讓整行
+  // 顯示壞掉。
+  function bluePromptFor(source) {
+    var m = /^blue-([ab])-(.+)$/.exec(String(source || ""));
+    return m ? m[1] + m[2] + "$" : BLUE_PROMPT;
+  }
 
   // Shell 面板該顯示幾行不寫死常數——量測 .shell-body 實際能放下多少行
   // （用 CSS 算出來的 padding/line-height/gap 反推），面板高度以後因版面
@@ -1642,8 +1655,9 @@
       var host = document.getElementById("blue-shell");
       host.innerHTML = "";
       recent.forEach(function (e) {
-        host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
+        host.appendChild(shellLine("#62b0ff", bluePromptFor(e.source), fmtTime(e.observed_at), formatShellMessage(e.message) || e.event_type || ""));
       });
+      // 游標那行沒有對應到特定事件，沿用固定 prompt。
       host.appendChild(shellLine("#62b0ff", BLUE_PROMPT, null, null, caretEl("#62b0ff")));
       scrollShellToBottom(host);
     } catch (err) {
