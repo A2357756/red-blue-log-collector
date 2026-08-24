@@ -2,6 +2,11 @@
 
 紫隊獨立收集器，接紅／藍雙方的原始資料，正規化成同一套方便關聯比對的事件格式，再把整合後的時間軸提供給後續分析／投影使用。
 
+延伸文件：資料從 Metis 檔案一路流到 Purple Console 面板的完整架構見
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)；偵測規則逐條詳述見
+[`docs/DETECTION_RULES.md`](docs/DETECTION_RULES.md)；要給紅／藍隊看的欄位契約見
+[`docs/INTERFACE_CONTRACT.md`](docs/INTERFACE_CONTRACT.md)。
+
 ## 從 `cyber` 沿用了什麼
 
 這個 repo 不是從零重寫，保留了 `cyber` Purple 那套已經驗證過的邊界：
@@ -52,27 +57,17 @@ docker compose up -d --build purple-console
 
 開 `http://<host>:8090`。純靜態頁面（沒有自己的後端），由獨立 nginx container 提供，跟 collector API 分開。每 3 秒輪詢一次 `GET /analysis`，全部面板都是真資料，沒有 demo/mock：
 
-- **攻防事件關聯時間軸**：四色分類——快速應對（綠，1 分鐘內事後應對）／延遲應對（紫，超過 1 分鐘）／主動修補（藍，紅隊完全沒動作、藍隊自己抓到並修好）／未被偵測（紅色虛線）。這個場景藍隊沒有自動告警機制，「應對速度」是照藍隊實際的人工反應時間分類，不是「告警速度」。
-- **紅隊攻擊拓樸**（左側）：紅隊來源格＋藍隊靶機格（外網/內網成對），疑似突破（靠 `breach_detector.py` 用終端機標題跳脫序列做的啟發式 pivot 偵測）時亮紅燈＋光束動畫。
-- **藍隊整體修補進度**（右側）：checker.py 判分結果（7 項漏洞修補檢查，5 公開＋2 隱藏加分題），格子逐項顯示通過席位數。
-- **攻擊技術/偵測結果桑基圖**（issue #53，Red/Blue Shell 中間）：四段式流向——紅隊攻擊源（單一節點）→ 技術類型（見 [`detections.py`](src/rbcollector/detections.py) 的規則清單，命中不到的歸「未分類攻擊」）→ 有沒有被抓到（命中／有比對但未告警／完全沒比對到，三個獨立節點，故意不像時間軸合併兩種 gap，因為這張圖要回答的正是「哪類攻擊容易被抓/漏抓」）→ 怎麼抓到的（即時告警／事後應對）。跟時間軸共用同一份 `/analysis` correlations 跟同一套顯示層過濾（見下方[前端額外過濾](#前端額外過濾不影響資料庫只影響畫面)），純手刻 SVG，沒有外部圖表庫依賴。兩側 Shell 因此變窄（欄寬比例 1fr／1.33fr／1fr），裝飾用的 shell prompt 字串也跟著縮短（`r01$`／`b01$`）。
+- **攻防事件關聯時間軸**：紅／藍事件關聯結果，四色分類——快速應對（綠）／延遲應對（紫）／主動修補（藍）／未被偵測（紅色虛線）。
+- **紅隊攻擊拓樸**（左側）：紅隊來源格＋藍隊靶機格，`breach_detector.py` 疑似偵測到突破時亮紅燈＋光束動畫。
+- **藍隊整體修補進度**（右側）：`checker.py` 判分結果（7 項漏洞修補檢查），格子逐項顯示通過席位數。
+- **攻擊技術/偵測結果桑基圖**（issue #53，Red/Blue Shell 中間）：紅隊攻擊源 → 技術類型 → 有沒有被抓到 → 怎麼抓到的，四段式流向，純手刻 SVG。
 - **Red Shell／Blue Shell**：兩隊終端機打過的原始指令，直接讀 seat log。
-- **頂列統計**：應對（藍隊應對數／紅隊事件數）、快速應對、修補（應對＋主動修補加總）、反應時間。
+- **頂列統計**：應對數、快速應對、修補、反應時間。
 - **`admin.html`**（獨立管理頁，故意不從 `index.html` 連結過去）：`/admin/clear` 一鍵清空六張表，開新的一局演練前用，需要 `INGEST_TOKEN`。
 
-### 時間軸什麼時候會出現一列
-
-關聯邏輯（[`analysis.py`](src/rbcollector/analysis.py) 的 `correlate()`）只認兩種來源，缺一不可：
-
-- **任何紅隊事件**——只要紅隊終端機打過任何一行指令（不管內容、不管有沒有意義），就會產生一列，狀態預設是「未被偵測」（紅色虛線），除非後續配對到藍隊回應：
-  - **快速應對／延遲應對**（`hit`，`detection_method="response"`）：紅隊事件之後 **5 分鐘內**，同時出現兩種訊號才算數——(1) 藍隊 cmdlog 含關鍵字（`chmod`／`chown`／`iptables`／`ufw`／`firewall-cmd`／`nft `／`drop`／`deny`／`block`／`rm -f`／`delete from`／`sudoers`），(2) checker.py 真的驗到某項檢查從 fail 翻 pass（`blue.remediation` 事件）。缺一不可——單靠關鍵字可能是打錯指令根本沒修好，單靠 checker.py 通過不知道是不是跟這次紅隊行動有關。1 分鐘內算快速，超過算延遲。
-  - **快速偵測／延遲偵測**（`detection_method="alert"`，即時告警路徑）：目前這個場景**完全用不到**，藍隊沒有自動告警機制，這條路徑是死的，保留給以後真的接上告警系統。
-- **藍隊主動修補**（`hit`，`detection_method="autonomous"`，`red` 是 `null`）：紅隊完全沒動作也會出現——只要藍隊自己抓到並修好一項漏洞（一樣要求 cmdlog 關鍵字 + `blue.remediation` 雙訊號都在 5 分鐘窗口內），不需要任何紅隊事件觸發。
-
-**不會觸發任何東西的情況**（Blue Shell 看得到打字內容，但時間軸不會有任何反應）：
-- 藍隊隨便打字、沒有真的修東西——沒有 checker.py 驗證通過，不算數。
-- 對一個**已經合規**的檔案下 `chmod`（例如檔案權限本來就對）——指令文字符合關鍵字，但 checker.py 不會有 fail→pass 的轉換，不會產生 `blue.remediation`。
-- 純紅隊活動、沒有任何藍隊訊號——會產生「未被偵測」列（紅色虛線），不是完全沒反應，但也不算「應對」。
+各面板讀哪個 API 見 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#3-correlate--api--purple-console-面板)；
+時間軸一列什麼時候會出現、算哪種分類的完整判定邏輯見
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#2-normalized_events--analysispy-的-correlate)。
 
 ### 前端額外過濾（不影響資料庫，只影響畫面）
 
@@ -84,14 +79,8 @@ Purple Console 的時間軸另外套了兩層跟資料品質有關的過濾（`u
 
 ## 紅／藍隊真實資料來源
 
-Metis 把紅／藍隊終端機的操作直接寫到 host 端檔案（`/var/log/metis/seat/<seat>.cmd`），[`seat_log_receiver.py`](src/rbcollector/seat_log_receiver.py) 直接 tail 那個目錄（唯讀掛載進 `seat-log-receiver` container）——不用 forwarder 腳本、不用 `/ingest/*`、不用 bearer token。隊伍別（紅/藍）從檔名判斷（`red-*.cmd` vs `blue-{a,b}-*.cmd`）。
-
-[`blue_score_receiver.py`](src/rbcollector/blue_score_receiver.py) 對藍隊計分做一樣的事——見下方[藍隊計分接收器](#藍隊計分接收器)。
-
-[`breach_detector.py`](src/rbcollector/breach_detector.py) 也是同一套「直接讀 Metis 自己的檔案」模式，tail `red-*.out`（終端機錄影），靠 OSC 跳脫序列（`ESC ] 0 ; user@host: cwd BEL`）判斷紅隊有沒有換過終端機視窗標題，heuristically 推論有沒有 pivot 到別台主機——純推論，不是確認過的攻擊成功事件。
-
-[`exit_code_receiver.py`](src/rbcollector/exit_code_receiver.py)（issue #41）補上 `action_result` 這一欄——Metis（se-218/Metis#143）把每句指令的離開碼印進 `<seat>.out`（畫面輸出，不是 `.cmd`），這支重建 `.out`／`.timing` 的時間軸把離開碼配回對應的 cmdlog 事件，寫回 `normalized_events`。同樣是啟發式訊號（來賓是容器內 root，能自己偽造離開碼），不是竄改不了的資安邊界。
-
+Metis 把紅／藍隊終端機操作、判分結果直接寫進 host 端檔案，四支 receiver（[`seat_log_receiver.py`](src/rbcollector/seat_log_receiver.py)／[`blue_score_receiver.py`](src/rbcollector/blue_score_receiver.py)／[`breach_detector.py`](src/rbcollector/breach_detector.py)／[`exit_code_receiver.py`](src/rbcollector/exit_code_receiver.py)）各自 tail／poll 對應檔案（唯讀掛載進各自的 container）——不用 forwarder 腳本、不用 `/ingest/*`、不用 bearer token。哪支讀哪個檔案、怎麼判斷隊伍別、寫進哪張表，完整對照表見
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#1-metis-主機端檔案--receiver)。藍隊計分的路徑設定另見下方[藍隊計分接收器](#藍隊計分接收器)。
 
 ## 藍隊計分接收器
 

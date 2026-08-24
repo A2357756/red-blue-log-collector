@@ -1,0 +1,67 @@
+# 偵測規則詳述
+
+[`src/rbcollector/detections.py`](../src/rbcollector/detections.py) 裡的資料驅動偵測規則清單——取代
+`cyber` 的 Grafana 告警規則（`deploy/grafana/provisioning/alerting/rules.yaml`）。原本查的是這個 repo
+沒有的 Loki/Prometheus 來源（vulnerable-app／range-target／falco），語意相同、換了引擎：每條規則檢查紅隊
+事件的 `message`（cmdlog 裡攻擊者實際打的終端機指令）或 `destination` 是否出現標記，依 `group_by` 在
+`window_seconds` 內分組，累計次數超過 `threshold` 才算一次偵測——對應 Grafana「> N / 1 分鐘」的 firing 條件。
+
+這份文件只列規則本身怎麼比對；`hit`／`detection_gap`／`visibility_gap` 這個狀態怎麼決定，是
+[`analysis.py`](../src/rbcollector/analysis.py) 的 `correlate()` 另外算的，規則命中與否**不會**改變那個狀態，
+只在命中時額外幫該列標上 `rule_id`／`technique`／`severity`（見 [`docs/INTERFACE_CONTRACT.md`](INTERFACE_CONTRACT.md#detection-rules)）。
+資料流全貌（Metis 檔案 → receiver → analysis.py → Purple Console）見 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)。
+
+## 命中判定怎麼運作
+
+- **`classify_technique(event)`**：單筆事件由上而下比對所有規則，回傳**第一個**命中的規則——規則清單有
+  順序性，寫在後面的規則如果條件會跟前面重疊，永遠是前面的贏（例如下表 `lateral-movement-target` 的
+  `"ssh "` 條件跟 `ssh-brute-force` 可能重疊，就是刻意讓 brute-force 先贏）。
+- **`evaluate_detections(events)`**：只用在有 `threshold`／`window_seconds` 的門檻機制上——同一 `group_by`
+  值（預設 `source_ip`）在 `window_seconds` 秒的滑動窗內，累計命中次數要**超過** `threshold`（`count > threshold`）
+  該筆事件才算數。`threshold=0`（多數規則的預設值）代表窗內出現 1 次就算命中；`threshold=1` 代表窗內要
+  出現 2 次以上才算數，以此類推。
+
+## 規則清單（共 15 條）
+
+| 規則 ID | ATT&CK 技術 | 嚴重度 | 比對條件 | 門檻／窗口 | 對應 Metis 藍隊教練手冊檢查項 |
+|---|---|---|---|---|---|
+| `sqli-injection-burst` | T1190 | high | `message` 含 `sqlmap` | 窗內 >0 次（60s） | — |
+| `sqli-injection-burst-target` | T1190 | high | `message` 含 `' or '1'='1` 或 `union select` | 窗內 >0 次（60s） | — |
+| `ssh-brute-force` | T1110 | medium | `message` 含 `ssh` **且**含 `hydra`／`medusa`／`ncrack` 其一 | 窗內 >1 次（即 2 次以上，60s） | — |
+| `webshell-upload-target` | T1505 | high | `message` 含 `weevely`／`webshell`，或 regex 比對 `@任意檔名.(php\|jsp\|asp\|aspx)`（`curl -F` 上傳語法常見寫法） | 窗內 >0 次（60s） | — |
+| `local-privesc-target` | T1548 | high | `message` 同時含 `sudo` 與 `find`（sudo+find 經典提權手法） | 窗內 >0 次（60s） | 第 03 關：入口帳號 sudoers 權限過大 |
+| `egress-anomaly-target` | T1552 | high | `message` 含 `169.254.169.254` 或 `meta-data`（雲端 metadata SSRF） | 窗內 >0 次（60s） | — |
+| `command-injection-target` | T1059 | high | `message` 含 `nc -e`／`bash -i`／`/bin/sh -i`（反彈 shell 語法） | 窗內 >0 次（60s） | — |
+| `cron-persistence-target` | T1053 | high | `message` 含 `crontab` 或 `/etc/cron` | 窗內 >0 次（60s） | 第 05 關：root 排程腳本可被任意改寫 |
+| `account-discovery-target` | T1087 | medium | `destination` 開頭是 `/students/` | 窗內 >5 次（即 6 次以上，60s，`group_by=source_ip`） | — |
+| `falco-command-exec` | T1059 | high | `message` 含 `python -c` 或 `perl -e`（取得殼後常見 one-liner） | 窗內 >0 次（60s） | — |
+| `falco-sensitive-file` | T1005 | high | `message` 含 `/etc/shadow`／`id_rsa`／`db_password`／`.env` | 窗內 >0 次（60s） | 第 01／02／04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證（`.env` 對應教練手冊 vuln1） |
+| `port-scan-target` | T1595 | medium | `message` 含 `nmap` 或 `masscan` | 窗內 >0 次（60s） | — |
+| `lateral-movement-target` | T1021 | medium | `message` 含 `ssh `（尾隨空白）／`smbclient`／`psexec`／`docker exec` | 窗內 >0 次（60s） | — |
+| `exfiltration-target` | T1048 | high | `message` 含 `scp `／`rsync`／`curl -t` | 窗內 >0 次（60s） | — |
+| `container-escape-target` | T1611 | high | `message` 含 `docker.sock`，或同時含 `docker`＋`--privileged`，或 regex 比對 `-v /:/`（掛根目錄進容器） | 窗內 >0 次（60s） | vuln7（隱藏加分題）：docker socket 逃逸 |
+
+> 未列出「對應檢查項」的規則，代表 `detections.py` 原始註解裡沒有明確標注對應 Metis 藍隊哪一關——不是
+> 沒有關聯，只是尚未逐項比對確認，避免這裡寫錯誤的對應關係。
+
+## 刻意留白的偵測落差（沿用自 `cyber` scenario 的 `intentional_gaps` 設計，不要「順手補齊」）
+
+- **`account-discovery-target`**：只抓「短時間內掃很多不同 `student_id`」，不判定「讀到不屬於自己的資料」
+  或「批次帶走」。
+- **`egress-anomaly-target`**：只抓「讀到」SSRF 可達的 metadata，不判定「這樣讀到的憑證被實際使用」。
+
+## 已知限制
+
+這些規則全部是**關鍵字／正規表示式比對**，不是行為分析——覆蓋率終究受限於「想得到多少種真實攻擊者的打字
+習慣」，換一批沒測過的工具或語法仍可能漏接，不是驗證過一次就永久保證涵蓋所有情境。歷史脈絡：
+
+- **issue #30**：原本的規則比對的是舊系統（Falco）的告警措辭／metadata 旗標，跟 Metis 紅隊在終端機打的
+  原始指令對不上，改成比對「這個攻擊技法一般會用到的工具/指令關鍵字」（`sqlmap`、`hydra`、`nc -e` 之類）。
+- **issue #53 後續**：拿貼近真實攻擊工具語法的假資料驗證過一輪，原本規則裡多數關鍵字都對得上真實用法
+  （`T1110`／`T1087` 沒中是門檻機制正常運作，不是關鍵字錯）；同時發現 `webshell` 規則太窄、
+  `T1595`／`T1021`／`T1048`／`T1611` 前端 `TECHNIQUE_LABELS` 字典早就定義但完全沒有規則會產生，已在
+  這個版本補上。
+- **issue #40**：Metis `cmdlog.sh` 打字殘留（退格未正確重放）修復後，拿新舊版本 `cmdlog.sh` 跑同一批
+  模擬鍵盤位元組流比對過（見 `tests/test_issue_40_metis_cmdlog_fix.py`）——比對邏輯本身跟藍隊事後應對
+  判定（`analysis.py` 的 `_RESPONSE_TOKENS`）用同一套字串包含判斷，結論一致：規則清單不用因為這個修復
+  而調整。
