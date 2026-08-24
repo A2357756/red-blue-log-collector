@@ -12,6 +12,11 @@ services:
       retries: 20
     volumes:
       - collector-db:/var/lib/postgresql/data
+    # 這個檔案裡其他每個 service 都有 restart: unless-stopped，唯獨這裡漏了——
+    # postgres 只要因為任何原因停過一次（VM 重開機、docker daemon 重啟、OOM），
+    # 自己永遠不會再自動起來，而依賴它的服務雖然設了自動重試，但打不到一個
+    # 死掉的 postgres，只能無限 crash loop。2026-08-24 在 VM 上部署時發現。
+    restart: unless-stopped
 
   collector:
     build: .
