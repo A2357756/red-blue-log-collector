@@ -19,7 +19,7 @@ def _red(event_id: str, offset_s: float = 0, source_ip: str = "10.0.0.10", messa
 
 def test_classify_technique_matches_message_keyword():
     tag = classify_technique(_red("e1", message="sqlmap -u http://10.0.0.20/product?id=1 --dbs"))
-    assert tag == {"rule_id": "sqli-injection-burst", "technique": "T1190", "severity": "high"}
+    assert tag == {"rule_id": "sqli-injection-burst", "technique": "T1190", "severity": "medium"}
 
 
 def test_classify_technique_no_match_returns_none():
@@ -34,7 +34,7 @@ def test_single_zero_threshold_event_fires():
 
 def test_manual_sqli_payload_matches_target_variant():
     tag = classify_technique(_red("e1", message="curl \"http://10.0.0.20/product?id=1' union select null,null--\""))
-    assert tag == {"rule_id": "sqli-injection-burst-target", "technique": "T1190", "severity": "high"}
+    assert tag == {"rule_id": "sqli-injection-burst-target", "technique": "T1190", "severity": "medium"}
 
 
 def test_ssh_brute_force_below_threshold_does_not_fire():

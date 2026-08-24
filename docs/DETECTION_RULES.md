@@ -21,16 +21,24 @@
   該筆事件才算數。`threshold=0`（多數規則的預設值）代表窗內出現 1 次就算命中；`threshold=1` 代表窗內要
   出現 2 次以上才算數，以此類推。
 
-## 規則清單（共 15 條）
+## 規則清單（共 15 條，7 條 `high`／8 條 `medium`）
+
+嚴重度分兩級：`medium` 是「只代表嘗試，系統沒辦法確認真的得手」的技術（`sqli-injection-burst`／
+`sqli-injection-burst-target`／`webshell-upload-target`／`egress-anomaly-target` 這幾條連規則自己的
+比對條件都只是「送出攻擊/讀到端點」，不代表資料真的被撈走或後門真的能執行，跟 `port-scan`／
+`account-discovery` 這類偵查階段動作證據力道相同）；`high` 留給「指令一旦真的執行就代表已經拿到實質
+好處」的動作（提權、反彈殼、cron 持久化、讀到真憑證、外洩、容器逃逸）。時間軸／Red Shell 上的金色亮框
+（`ui/purple-console/index.html` 的 `severity-high`）只套用在 `high` 這一級，`medium` 跟未分類攻擊都不會
+有框——這條分級標準是設計來源，別因為看到某條規則字面上「聽起來很危險」就直覺改成 `high`。
 
 | 規則 ID | ATT&CK 技術 | 嚴重度 | 比對條件 | 門檻／窗口 | 對應 Metis 藍隊教練手冊檢查項 |
 |---|---|---|---|---|---|
-| `sqli-injection-burst` | T1190 | high | `message` 含 `sqlmap` | 窗內 >0 次（60s） | — |
-| `sqli-injection-burst-target` | T1190 | high | `message` 含 `' or '1'='1` 或 `union select` | 窗內 >0 次（60s） | — |
+| `sqli-injection-burst` | T1190 | medium | `message` 含 `sqlmap` | 窗內 >0 次（60s） | — |
+| `sqli-injection-burst-target` | T1190 | medium | `message` 含 `' or '1'='1` 或 `union select` | 窗內 >0 次（60s） | — |
 | `ssh-brute-force` | T1110 | medium | `message` 含 `ssh` **且**含 `hydra`／`medusa`／`ncrack` 其一 | 窗內 >1 次（即 2 次以上，60s） | — |
-| `webshell-upload-target` | T1505 | high | `message` 含 `weevely`／`webshell`，或 regex 比對 `@任意檔名.(php\|jsp\|asp\|aspx)`（`curl -F` 上傳語法常見寫法） | 窗內 >0 次（60s） | — |
+| `webshell-upload-target` | T1505 | medium | `message` 含 `weevely`／`webshell`，或 regex 比對 `@任意檔名.(php\|jsp\|asp\|aspx)`（`curl -F` 上傳語法常見寫法） | 窗內 >0 次（60s） | — |
 | `local-privesc-target` | T1548 | high | `message` 同時含 `sudo` 與 `find`（sudo+find 經典提權手法） | 窗內 >0 次（60s） | 第 03 關：入口帳號 sudoers 權限過大 |
-| `egress-anomaly-target` | T1552 | high | `message` 含 `169.254.169.254` 或 `meta-data`（雲端 metadata SSRF） | 窗內 >0 次（60s） | — |
+| `egress-anomaly-target` | T1552 | medium | `message` 含 `169.254.169.254` 或 `meta-data`（雲端 metadata SSRF） | 窗內 >0 次（60s） | — |
 | `command-injection-target` | T1059 | high | `message` 含 `nc -e`／`bash -i`／`/bin/sh -i`（反彈 shell 語法） | 窗內 >0 次（60s） | — |
 | `cron-persistence-target` | T1053 | high | `message` 含 `crontab` 或 `/etc/cron` | 窗內 >0 次（60s） | 第 05 關：root 排程腳本可被任意改寫 |
 | `account-discovery-target` | T1087 | medium | `destination` 開頭是 `/students/` | 窗內 >5 次（即 6 次以上，60s，`group_by=source_ip`） | — |
