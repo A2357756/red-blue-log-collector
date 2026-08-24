@@ -16,21 +16,26 @@ range-target／falco）。語意相同，換了引擎：每條規則檢查紅隊
   - egress-anomaly 只抓「讀到」SSRF 可達的 metadata，不判定
     「這樣讀到的憑證被實際使用」。
 
-⚠️ 佔位資料，尚未拿真實 Metis cmdlog 驗證（issue #30）：
-以下 11 條規則原本比對的是舊系統（Falco）的告警措辭／metadata 旗標，跟
+issue #30：以下規則原本比對的是舊系統（Falco）的告警措辭／metadata 旗標，跟
 Metis 紅隊在終端機打的原始指令對不上（issue #30 已記錄）。這版改成比對
-「這個攻擊技法一般會用到的工具/指令關鍵字」（sqlmap、hydra、nc -e 之類），
-是編出來的合理猜測，讓時間軸不要一直卡在 unclassified，**不是**照真實
-cmdlog 內容調校過的結果。等真的從 Metis seat log 或紅隊拿到實際指令範例
-後，要回來對照修正這些關鍵字——別把這版當成已驗證的最終版本。
+「這個攻擊技法一般會用到的工具/指令關鍵字」（sqlmap、hydra、nc -e 之類）。
+
+issue #53 後續：拿貼近真實攻擊工具語法的假資料驗證過一輪（原本的規則裡
+10/11 條關鍵字都對得上真實用法，T1110/T1087 沒中是門檻機制正常運作，不是
+關鍵字錯），並對照藍隊教練手冊的 7 項檢查跟前端 `TECHNIQUE_LABELS` 字典，
+找出 webshell 規則太窄、T1595/T1021/T1048/T1611 完全沒有規則涵蓋這批缺口，
+已在這個版本修正——不再是純占位、未驗證的猜測。但仍然只是關鍵字比對，
+不是行為分析，覆蓋率終究受限於「想得到多少種真實攻擊者的打字習慣」，換一批
+沒測過的工具/語法還是可能漏接，不是驗過一次就永久保證涵蓋所有情境。
 
 issue #40：Metis fix/cmdlog-backspace（se-218/Metis#142）修復後，拿實際
 cmdlog.sh 新舊兩版跑同一批模擬鍵盤位元組流比對過（見
 tests/test_issue_40_metis_cmdlog_fix.py）——這裡的比對邏輯本身跟
 _RESPONSE_TOKENS 用同一套字串包含判斷，結論一致：規則清單不用因為這個
-修復而調整，佔位資料/待真實驗證的既有警語（見上方）仍然成立。
+修復而調整。
 """
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,6 +47,13 @@ Predicate = Callable[[dict[str, Any]], bool]
 def _message_contains(needle: str) -> Predicate:
     """`message`（cmdlog 裡的原始指令文字）含 `needle` 即命中。"""
     return lambda event: needle.lower() in str(event.get("message") or "").lower()
+
+
+def _message_matches(pattern: str) -> Predicate:
+    """`message` 符合正規表示式（不分大小寫）即命中——`_message_contains()`
+    的子字串比對挑不出「檔名任意、副檔名固定」這種結構，要靠 regex。"""
+    compiled = re.compile(pattern, re.IGNORECASE)
+    return lambda event: bool(compiled.search(str(event.get("message") or "")))
 
 
 def _destination_startswith(prefix: str) -> Predicate:
@@ -70,10 +82,11 @@ class DetectionRule:
     threshold: int = 0  # 窗內累計次數要 > threshold 才算命中
 
 
-#: 總共 11 條規則（舊筆記寫「9條」——Campaign Pack v1 後來新增了 5 條
-#: campus-* 情境規則；已對照 cyber origin/master 重新確認過數量）。
-#: 比對條件是佔位用的攻擊工具/指令關鍵字猜測，見上方 module docstring
-#: 的 issue #30 警語。
+#: 總共 16 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
+#: 11 條，關鍵字大致都對得上真實用法——除了 webshell 規則太窄；另外補
+#: 了 T1595/T1021/T1048 三條前端 TECHNIQUE_LABELS 早就定義、但完全沒有
+#: 規則會產生的技術標籤，跟對照藍隊教練手冊 7 項檢查後發現漏接的
+#: T1611 容器逃逸，外加 T1005 補上 .env 這個關鍵字）。
 DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1190 Exploit Public-Facing Application：自動化 SQLi 工具
     DetectionRule("sqli-injection-burst", "T1190", "high", _message_contains("sqlmap")),
@@ -89,8 +102,19 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
         _all(_message_contains("ssh"), _any(_message_contains("hydra"), _message_contains("medusa"), _message_contains("ncrack"))),
         threshold=1,
     ),
-    # T1505 Server Software Component：webshell 工具或明講的 webshell 檔名
-    DetectionRule("webshell-upload-target", "T1505", "high", _any(_message_contains("weevely"), _message_contains("webshell"))),
+    # T1505 Server Software Component：webshell 工具、明講的 webshell 檔名，
+    # 或（issue #53 後續驗證發現原本太窄）curl -F 這類上傳語法裡帶
+    # `@任意檔名.php/.jsp/.asp/.aspx` 的檔案參照——真實攻擊者上傳後門
+    # 極少真的把檔名取成「webshell.php」，常見是 shell.php／cmd.php／
+    # backdoor.php／隨機檔名，只認字面上的「webshell」這個詞會漏掉這些。
+    DetectionRule(
+        "webshell-upload-target", "T1505", "high",
+        _any(
+            _message_contains("weevely"),
+            _message_contains("webshell"),
+            _message_matches(r"@[\w./-]+\.(php[3-7]?|jspx?|aspx?)\b"),
+        ),
+    ),
     # T1548 Abuse Elevation Control Mechanism：sudo 搭 find 的經典提權手法
     # （對應 Metis 藍隊第 03 關：入口帳號 sudoers 權限過大）
     DetectionRule("local-privesc-target", "T1548", "high", _all(_message_contains("sudo"), _message_contains("find"))),
@@ -113,9 +137,44 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule("falco-command-exec", "T1059", "high", _any(_message_contains("python -c"), _message_contains("perl -e"))),
     # T1005 Data from Local System：讀取密碼／憑證檔案
     # （對應 Metis 藍隊第 01/02/04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證）
+    # ".env" 是 issue #53 後續補的——對應藍隊教練手冊 vuln1（.env 權限
+    # 修復），原本這條規則漏接，讀取暴露的 .env 檔案完全沒有規則涵蓋。
     DetectionRule(
         "falco-sensitive-file", "T1005", "high",
-        _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password")),
+        _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password"), _message_contains(".env")),
+    ),
+    # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
+    # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
+    # nmap 掃描全部落進「未分類攻擊」。severity 定 medium（純偵查動作，
+    # 不是已經在利用漏洞），跟 account-discovery 同一個等級。
+    DetectionRule("port-scan-target", "T1595", "medium", _any(_message_contains("nmap"), _message_contains("masscan"))),
+    # T1021 Remote Services：橫向移動——同樣是前端有標籤、規則掛零的
+    # 缺口。"ssh " 帶尾隨空白是刻意的，跟 hydra 那種 "ssh://" 語法（沒有
+    # 空白）區隔開，不會跟上面的 ssh-brute-force 搶命中（這條排在後面，
+    # 就算真的重疊也是 brute-force 先贏，符合「先出現的規則優先」的既有
+    # 語意）。
+    DetectionRule(
+        "lateral-movement-target", "T1021", "medium",
+        _any(_message_contains("ssh "), _message_contains("smbclient"), _message_contains("psexec"), _message_contains("docker exec")),
+    ),
+    # T1048 Exfiltration Over Alternative Protocol：外洩——同樣是前端有
+    # 標籤、規則掛零的缺口。curl -T 是上傳語法（跟 T1505 用的 curl -F
+    # 語法不同，不會互相搶命中）。
+    DetectionRule("exfiltration-target", "T1048", "high", _any(_message_contains("scp "), _message_contains("rsync"), _message_contains("curl -t"))),
+    # T1611 Escape to Host：容器逃逸——issue #53 後續補的，對應藍隊教練
+    # 手冊 vuln7（docker socket 逃逸修復，checker.py 的隱藏加分題）——
+    # 這個場地本身就設計了這條攻擊路徑，原本完全沒有規則涵蓋。掛載
+    # docker socket 本身、或帶 --privileged 開容器、或直接把根目錄掛進
+    # 容器（"-v /:/..."）是常見的三種逃逸手法。前端 TECHNIQUE_LABELS 字典
+    # 同步補了 T1611 這個技術標籤（見 ui/purple-console/index.html），不然
+    # 這條規則命中了，時間軸/桑基圖只會顯示原始編號，不是中文標籤。
+    DetectionRule(
+        "container-escape-target", "T1611", "high",
+        _any(
+            _message_contains("docker.sock"),
+            _all(_message_contains("docker"), _message_contains("--privileged")),
+            _message_matches(r"-v\s+/:/"),
+        ),
     ),
 )
 
