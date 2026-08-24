@@ -10,9 +10,9 @@
 ```mermaid
 flowchart TB
     subgraph METIS["Metis 主機端檔案（唯讀掛載進各 receiver container）"]
-        CMD["seat/*.cmd\n紅/藍隊終端機指令"]
-        OUT["seat/*.out + *.timing\n終端機錄影、離開碼標記"]
-        LB["leaderboard/leaderboard_&lt;target&gt;.json\nchecker.py 判分結果"]
+        CMD["seat/*.cmd<br/>紅/藍隊終端機指令"]
+        OUT["seat/*.out + *.timing<br/>終端機錄影、離開碼標記"]
+        LB["leaderboard/leaderboard_&lt;target&gt;.json<br/>checker.py 判分結果"]
     end
 
     subgraph RECV["Receiver container（各自 tail/poll Metis 檔案，無 HTTP push）"]
@@ -37,28 +37,36 @@ flowchart TB
         RE[("raw_events")]
         BS[("blue_scores")]
         PB[("possible_breaches")]
+        RST[("red_seats")]
+        BST[("blue_seats")]
     end
 
     ADAPT --> NE
     ADAPT --> RE
+    SLR -->|tail 到檔案就記一筆存在| RST
     ECR -->|回填 action_result| NE
     BSR -->|寫入判分快照| BS
+    BSR -->|poll 到新目標就記一筆存在| BST
     BSR -.->|fail→pass 時額外送一筆 blue.remediation 事件| NE
     BD --> PB
 
     subgraph ANALYSIS["analysis.py"]
-        CORR["correlate()\n比對紅/藍事件、套用 detections.py 15 條規則"]
+        CORR["correlate()<br/>比對紅/藍事件、套用 detections.py 15 條規則"]
     end
     NE --> CORR
 
     subgraph API["server.py（FastAPI）"]
         EP_AN["/analysis"]
         EP_BS["/blue-scores"]
+        EP_BST["/blue-seats"]
+        EP_RST["/red-seats"]
         EP_PB["/possible-breaches"]
         EP_EV["/events"]
     end
     CORR --> EP_AN
     BS --> EP_BS
+    BST --> EP_BST
+    RST --> EP_RST
     PB --> EP_PB
     NE --> EP_EV
 
@@ -72,7 +80,11 @@ flowchart TB
     EP_AN --> P_TL
     EP_AN --> P_SANKEY
     EP_PB --> P_TOPO
+    EP_RST --> P_TOPO
     EP_BS --> P_PROG
+    EP_BST --> P_PROG
+    EP_BS -.->|經藍隊修補進度面板快取，非重新 fetch| P_TOPO
+    EP_BST -.->|經藍隊修補進度面板快取，非重新 fetch| P_TOPO
     EP_EV --> P_SHELL
 ```
 
@@ -85,10 +97,10 @@ Metis 把紅／藍隊的操作跟判分結果直接寫進 host 端檔案，沒�
 
 | Receiver | 讀什麼檔案 | 判斷方式 | 寫進哪裡 |
 |---|---|---|---|
-| [`seat_log_receiver.py`](../src/rbcollector/seat_log_receiver.py) | `seat/*.cmd` | 檔名判隊伍：`red-*.cmd` → 紅隊；`blue-{a,b}-*.cmd` → 藍隊 | 經 `adapters/red.py`／`adapters/blue.py` 正規化後寫入 `normalized_events`＋`raw_events` |
+| [`seat_log_receiver.py`](../src/rbcollector/seat_log_receiver.py) | `seat/*.cmd` | 檔名判隊伍：`red-*.cmd` → 紅隊；`blue-{a,b}-*.cmd` → 藍隊 | 經 `adapters/red.py`／`adapters/blue.py` 正規化後寫入 `normalized_events`＋`raw_events`；順便把 tail 到的紅隊席位記進 `red_seats`（issue #21 後續，攻擊拓樸面板左側來源格數用這個算） |
 | [`breach_detector.py`](../src/rbcollector/breach_detector.py) | `seat/*.out`（終端機錄影，不是 `.cmd`） | 偵測終端機標題 OSC 跳脫序列（`ESC ] 0 ; user@host: cwd BEL`）跟 seat 自己的基準主機名是否不同，heuristically 推論有沒有 pivot 到別台主機——**純推論，不是確認過的攻擊成功事件** | `possible_breaches` |
 | [`exit_code_receiver.py`](../src/rbcollector/exit_code_receiver.py)（issue #41） | `seat/*.out` 的 `[[METIS_EXIT:<code>]]` 標記行＋`*.timing`（byte-offset 換算時間） | 把離開碼配回對應的 cmdlog 事件（同樣是啟發式訊號，來賓是容器內 root，能自己偽造離開碼） | 回填既有 `normalized_events` 列的 `action_result` |
-| [`blue_score_receiver.py`](../src/rbcollector/blue_score_receiver.py)（issue #22） | `leaderboard/leaderboard_<target>.json` | 輪詢目錄，套用跟 `checker.py` 自己一樣的洩題過濾（`visible_checks()`），2 題隱藏加分題在 5 題公開題全過前不外露 | `blue_scores`；某項檢查 fail→pass 時額外送一筆 `blue.remediation` 事件進 `normalized_events`，供下一步關聯比對用 |
+| [`blue_score_receiver.py`](../src/rbcollector/blue_score_receiver.py)（issue #22） | `leaderboard/leaderboard_<target>.json` | 輪詢目錄，套用跟 `checker.py` 自己一樣的洩題過濾（`visible_checks()`），2 題隱藏加分題在 5 題公開題全過前不外露 | `blue_scores`；同時把 poll 到的藍隊席位記進 `blue_seats`（跟 `red_seats` 對稱設計）；某項檢查 fail→pass 時額外送一筆 `blue.remediation` 事件進 `normalized_events`，供下一步關聯比對用 |
 
 詳細部署/路徑設定（`BLUE_SCORE_DIR`、`METIS_BLUE_SCORE_HOST_DIR` 覆寫方式）見
 [README「藍隊計分接收器」](../README.md#藍隊計分接收器)，這裡不重複。
@@ -115,16 +127,22 @@ Metis 把紅／藍隊的操作跟判分結果直接寫進 host 端檔案，沒�
 
 ### 3. `correlate()` → API → Purple Console 面板
 
-`server.py` 把 `correlate()` 的結果跟其他三張表各自包成一個唯讀端點，`ui/purple-console/index.html` 每 3
-秒輪詢：
+`server.py` 把 `correlate()` 的結果跟其他幾張表各自包成一個唯讀端點（不寫死表數，避免之後加表又要同步改這裡），
+`ui/purple-console/index.html` 每 3 秒輪詢：
 
 | 面板 | 讀哪個端點 | 對應的資料 |
 |---|---|---|
 | 攻防事件關聯時間軸 | `GET /analysis` | `correlate()` 的逐列結果（四色分類） |
 | 攻擊技術/偵測結果桑基圖 | `GET /analysis` | 跟時間軸同一份 correlations，另外拆出 `rule_id`/`technique` 分流 |
-| 紅隊攻擊拓樸 | `GET /possible-breaches` | `breach_detector.py` 的 pivot 推論結果 |
-| 藍隊整體修補進度 | `GET /blue-scores` | `blue_score_receiver.py` 寫入的判分快照 |
+| 紅隊攻擊拓樸 | `GET /possible-breaches`＋`GET /red-seats`＋（見下方說明）`GET /blue-scores`／`GET /blue-seats` | 左側來源格數＝`/red-seats` 真實席位數；右側靶機格數＝藍隊席位數；疑似突破亮燈＋光束＝`breach_detector.py` 的 pivot 推論結果 |
+| 藍隊整體修補進度 | `GET /blue-scores`＋`GET /blue-seats` | `blue_score_receiver.py` 寫入的判分快照；`/blue-seats` 補「真實存在但還沒回報分數」的席位數 |
 | Red Shell／Blue Shell | `GET /events?team=red\|blue` | 未經 `correlate()` 處理的原始正規化事件（純顯示打字內容） |
+
+**紅隊攻擊拓樸不會重新 fetch `/blue-scores`／`/blue-seats`**——`refreshBreachPanel()`（`ui/purple-console/index.html`）
+直接讀藍隊修補進度面板（`refreshBlueProgress()`）已經抓好、快取在 `lastBlueScores`／`lastBlueSeatNames` 的結果，
+算出右側靶機格數。因此前端刻意先 `await refreshBlueProgress(apiBase)` 讓快取寫入完成，才呼叫
+`refreshBreachPanel(apiBase, ...)`——兩支若同時 fire-and-forget，攻擊拓樸讀到的會是上一輪的舊快取（第一次
+載入時是初始值 `0`，格數會誤退回保底的 6 格）。
 
 各面板的顯示邏輯（顏色分類、桑基圖四段式流向、Shell 面板自動換行等 UI 細節）跟前端額外的雜訊過濾
 （`isNoiseMessage()`／`collapseBursts()`，只影響畫面不影響資料庫）見

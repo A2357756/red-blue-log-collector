@@ -65,8 +65,9 @@ docker compose up -d --build purple-console
 - **頂列統計**：應對數、快速應對、修補、反應時間。
 - **`admin.html`**（獨立管理頁，故意不從 `index.html` 連結過去）：`/admin/clear` 一鍵清空六張表，開新的一局演練前用，需要 `INGEST_TOKEN`。
 
-各面板讀哪個 API、時間軸一列什麼時候會出現、算哪種分類，完整判定邏輯跟資料流全貌見
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#3-correlate--api--purple-console-面板)。
+各面板讀哪個 API 見 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#3-correlate--api--purple-console-面板)；
+時間軸一列什麼時候會出現、算哪種分類的完整判定邏輯見
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#2-normalized_events--analysispy-的-correlate)。
 
 ### 前端額外過濾（不影響資料庫，只影響畫面）
 
