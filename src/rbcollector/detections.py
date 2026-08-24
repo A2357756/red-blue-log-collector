@@ -87,12 +87,25 @@ class DetectionRule:
 #: 了 T1595/T1021/T1048 三條前端 TECHNIQUE_LABELS 早就定義、但完全沒有
 #: 規則會產生的技術標籤，跟對照藍隊教練手冊 7 項檢查後發現漏接的
 #: T1611 容器逃逸，外加 T1005 補上 .env 這個關鍵字）。
+#:
+#: severity 重新校準：原本 11 條 high／4 條 medium（73% high），時間軸/
+#: Red Shell 上標高危險度的金色亮框（見 ui/purple-console/index.html 的
+#: severity-high）因此幾乎套在每一列有分類到的紅隊行動上，失去凸顯效果。
+#: 改成「只是嘗試、系統沒辦法確認真的得手」的技術降成 medium（sqli 兩條、
+#: webshell 上傳、egress-anomaly——這幾條連規則自己的註解都寫明是嘗試/
+#: 讀取，不代表資料真的被偷走或後門真的能執行），現在 7 條 high／8 條
+#: medium，金色框只留給「指令一旦執行就代表已經拿到實質好處」的動作
+#: （提權、反彈殼、cron 持久化、讀到真憑證、外洩、容器逃逸）。
 DETECTION_RULES: tuple[DetectionRule, ...] = (
-    # T1190 Exploit Public-Facing Application：自動化 SQLi 工具
-    DetectionRule("sqli-injection-burst", "T1190", "high", _message_contains("sqlmap")),
-    # T1190：手動打 SQLi payload（不靠工具，直接在請求裡塞注入字串）
+    # T1190 Exploit Public-Facing Application：自動化 SQLi 工具。medium
+    # 不是 high——sqlmap 掃描代表「正在嘗試」，這個系統沒有辦法確認資料
+    # 真的被撈走，跟 port-scan/account-discovery 同樣屬於偵查/嘗試階段。
+    DetectionRule("sqli-injection-burst", "T1190", "medium", _message_contains("sqlmap")),
+    # T1190：手動打 SQLi payload（不靠工具，直接在請求裡塞注入字串）。
+    # 同上，跟 sqli-injection-burst 是同一個技術、同樣的證據力道，
+    # severity 要一致，不能自動化工具 medium、手動打反而 high。
     DetectionRule(
-        "sqli-injection-burst-target", "T1190", "high",
+        "sqli-injection-burst-target", "T1190", "medium",
         _any(_message_contains("' or '1'='1"), _message_contains("union select")),
     ),
     # T1110 Brute Force：hydra/medusa/ncrack 打 SSH。單次呼叫可能只是
@@ -107,8 +120,10 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # `@任意檔名.php/.jsp/.asp/.aspx` 的檔案參照——真實攻擊者上傳後門
     # 極少真的把檔名取成「webshell.php」，常見是 shell.php／cmd.php／
     # backdoor.php／隨機檔名，只認字面上的「webshell」這個詞會漏掉這些。
+    # medium 不是 high——這裡抓到的是「上傳」動作本身，系統沒辦法確認
+    # 上傳的檔案真的是可執行的 webshell、後門真的能被觸發。
     DetectionRule(
-        "webshell-upload-target", "T1505", "high",
+        "webshell-upload-target", "T1505", "medium",
         _any(
             _message_contains("weevely"),
             _message_contains("webshell"),
@@ -116,10 +131,14 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
         ),
     ),
     # T1548 Abuse Elevation Control Mechanism：sudo 搭 find 的經典提權手法
-    # （對應 Metis 藍隊第 03 關：入口帳號 sudoers 權限過大）
+    # （對應 Metis 藍隊第 03 關：入口帳號 sudoers 權限過大）——指令一旦
+    # sudoers 真的允許執行，就是立即拿到 root，維持 high。
     DetectionRule("local-privesc-target", "T1548", "high", _all(_message_contains("sudo"), _message_contains("find"))),
-    # T1552 Unsecured Credentials：打雲端 metadata endpoint 的經典 SSRF 手法
-    DetectionRule("egress-anomaly-target", "T1552", "high", _any(_message_contains("169.254.169.254"), _message_contains("meta-data"))),
+    # T1552 Unsecured Credentials：打雲端 metadata endpoint 的經典 SSRF 手法。
+    # medium 不是 high——這條規則自己原本就留白（見上方 module docstring
+    # 的「刻意留白的偵測落差」）：只判定「讀到」metadata，不判定「這樣
+    # 讀到的憑證被實際使用」，證據力道跟 sqli-injection-burst 是同一等級。
+    DetectionRule("egress-anomaly-target", "T1552", "medium", _any(_message_contains("169.254.169.254"), _message_contains("meta-data"))),
     # T1059 Command and Scripting Interpreter：拿到執行環境的常見反彈 shell 語法
     DetectionRule(
         "command-injection-target", "T1059", "high",
