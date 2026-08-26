@@ -37,13 +37,13 @@
 | `sqli-injection-burst-target` | T1190 | medium | `message` 含 `' or '1'='1` 或 `union select` | 窗內 >0 次（60s） | — |
 | `ssh-brute-force` | T1110 | medium | `message` 含 `ssh` **且**含 `hydra`／`medusa`／`ncrack` 其一 | 窗內 >1 次（即 2 次以上，60s） | — |
 | `webshell-upload-target` | T1505 | medium | `message` 含 `weevely`／`webshell`，或 regex 比對 `@任意檔名.(php\|jsp\|asp\|aspx)`（`curl -F` 上傳語法常見寫法） | 窗內 >0 次（60s） | — |
-| `local-privesc-target` | T1548 | high | `message` 同時含 `sudo` 與 `find`（sudo+find 經典提權手法） | 窗內 >0 次（60s） | 第 03 關：入口帳號 sudoers 權限過大 |
+| `local-privesc-target` | T1548 | high | `message` 含 `sudo`，且含 `find` 或 `vim`（兩種 GTFOBins 提權手法） | 窗內 >0 次（60s） | 第 03 關：sudoers 允許 `user1` 免密碼跑 `vim`（issue #65 對照 checker.py 才發現原本只認 `find`，抓不到這關真實用的 `vim` 手法） |
 | `egress-anomaly-target` | T1552 | medium | `message` 含 `169.254.169.254` 或 `meta-data`（雲端 metadata SSRF） | 窗內 >0 次（60s） | — |
 | `command-injection-target` | T1059 | high | `message` 含 `nc -e`／`bash -i`／`/bin/sh -i`（反彈 shell 語法） | 窗內 >0 次（60s） | — |
-| `cron-persistence-target` | T1053 | high | `message` 含 `crontab` 或 `/etc/cron` | 窗內 >0 次（60s） | 第 05 關：root 排程腳本可被任意改寫 |
+| `cron-persistence-target` | T1053 | high | `message` 含 `crontab`／`/etc/cron`／`system_backup.sh` | 窗內 >0 次（60s） | 第 05 關：`/opt/scripts/system_backup.sh` 這支 root 排程腳本權限過寬（issue #65 對照 checker.py 才發現真的攻擊是直接改這支腳本，不會出現 `crontab` 字樣，補上腳本路徑本身） |
 | `account-discovery-target` | T1087 | medium | `destination` 開頭是 `/students/` | 窗內 >5 次（即 6 次以上，60s，`group_by=source_ip`） | — |
 | `falco-command-exec` | T1059 | high | `message` 含 `python -c` 或 `perl -e`（取得殼後常見 one-liner） | 窗內 >0 次（60s） | — |
-| `falco-sensitive-file` | T1005 | high | `message` 含 `/etc/shadow`／`id_rsa`／`db_password`／`.env` | 窗內 >0 次（60s） | 第 01／02／04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證（`.env` 對應教練手冊 vuln1） |
+| `falco-sensitive-file` | T1005 | high | `message` 含 `/etc/shadow`／`id_rsa`／`db_password`／`.env`／`internal_hosts` | 窗內 >0 次（60s） | 第 01／02／04 關：`.env` 外洩 MySQL root 密碼（vuln1）、`/etc/shadow` 權限過寬（vuln2）、`campus_db.internal_hosts` 查詢（vuln4，issue #65 對照 checker.py 才發現原本沒有關鍵字抓得到這關的 SQL 查詢語法） |
 | `port-scan-target` | T1595 | medium | `message` 含 `nmap` 或 `masscan` | 窗內 >0 次（60s） | — |
 | `lateral-movement-target` | T1021 | medium | `message` 含 `ssh `（尾隨空白）／`smbclient`／`psexec`／`docker exec` | 窗內 >0 次（60s） | — |
 | `exfiltration-target` | T1048 | high | `message` 含 `scp `／`rsync`／`curl -t` | 窗內 >0 次（60s） | — |

@@ -33,6 +33,16 @@ cmdlog.sh 新舊兩版跑同一批模擬鍵盤位元組流比對過（見
 tests/test_issue_40_metis_cmdlog_fix.py）——這裡的比對邏輯本身跟
 _RESPONSE_TOKENS 用同一套字串包含判斷，結論一致：規則清單不用因為這個
 修復而調整。
+
+issue #65：為了做「事後應對比對要驗證修的漏洞對不對得上攻擊手法」這個
+功能，逐條對照 checker.py 原始碼（不是只看藍隊教練手冊文字敘述）才發現
+`local-privesc-target`／`cron-persistence-target`／`falco-sensitive-file`
+這三條規則裡有三項「文件聲稱涵蓋、實際關鍵字抓不到」的落差——第 03 關
+真實漏洞是 `sudo vim` 不是 `sudo find`、第 05 關是直接改
+`system_backup.sh` 不會出現 `crontab` 字樣、第 04 關是查 SQL 的
+`internal_hosts` 表沒有任何關鍵字涵蓋。已修正，教訓：核對規則跟真實
+漏洞的對應關係，要對照判分程式本身怎麼驗證，不能只信文件裡的一句話
+敘述。
 """
 
 import re
@@ -130,10 +140,19 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
             _message_matches(r"@[\w./-]+\.(php[3-7]?|jspx?|aspx?)\b"),
         ),
     ),
-    # T1548 Abuse Elevation Control Mechanism：sudo 搭 find 的經典提權手法
-    # （對應 Metis 藍隊第 03 關：入口帳號 sudoers 權限過大）——指令一旦
-    # sudoers 真的允許執行，就是立即拿到 root，維持 high。
-    DetectionRule("local-privesc-target", "T1548", "high", _all(_message_contains("sudo"), _message_contains("find"))),
+    # T1548 Abuse Elevation Control Mechanism：sudo 搭 GTFOBins 二進位提權。
+    # issue #65 查證：對照 checker.py 原始碼（check_sudoers_vuln()）才發現
+    # Metis 藍隊第 03 關的真實漏洞是 sudoers 允許 user1 免密碼跑 sudo vim
+    # （vim 的 GTFOBins 逃殼手法，:!/bin/sh），不是 sudo find——原本只認
+    # "sudo"+"find" 抓不到這關實際的攻擊語法，是文件寫的「對應第 03 關」
+    # 跟規則實際比對條件不一致的落差。find 沒拿掉（GTFOBins 通用手法，
+    # 這個場地就算沒設計 find 這個漏洞，紅隊真的打 find 提權一樣該抓到），
+    # 改成 sudo + (find 或 vim) 都算，兩種手法都覆蓋。指令一旦 sudoers
+    # 真的允許執行，就是立即拿到 root，維持 high。
+    DetectionRule(
+        "local-privesc-target", "T1548", "high",
+        _all(_message_contains("sudo"), _any(_message_contains("find"), _message_contains("vim"))),
+    ),
     # T1552 Unsecured Credentials：打雲端 metadata endpoint 的經典 SSRF 手法。
     # medium 不是 high——這條規則自己原本就留白（見上方 module docstring
     # 的「刻意留白的偵測落差」）：只判定「讀到」metadata，不判定「這樣
@@ -146,7 +165,16 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     ),
     # T1053 Scheduled Task/Job：改寫 root 排程腳本
     # （對應 Metis 藍隊第 05 關：root 排程腳本可被任意改寫）
-    DetectionRule("cron-persistence-target", "T1053", "high", _any(_message_contains("crontab"), _message_contains("/etc/cron"))),
+    # issue #65 查證：對照 checker.py 才發現 Metis 藍隊第 05 關的真實漏洞
+    # 是 /opt/scripts/system_backup.sh 這支 root 排程腳本權限過寬（可被
+    # 任意改寫），不是直接編輯 crontab 本身——原本只認 "crontab"／
+    # "/etc/cron" 抓不到直接改這支腳本的攻擊（不會出現這兩個字樣），
+    # 補上腳本路徑本身當關鍵字。crontab／system_backup.sh 都算同一個
+    # T1053（排程持久化）大類下的不同具體目標，留在同一條規則裡。
+    DetectionRule(
+        "cron-persistence-target", "T1053", "high",
+        _any(_message_contains("crontab"), _message_contains("/etc/cron"), _message_contains("system_backup.sh")),
+    ),
     # T1087 Account Discovery：短時間內掃很多不同 id 的同一類端點——
     # 只判定「掃很多」，不判定「讀到不該讀的資料」，是刻意留白（見上方 docstring）。
     # 路徑前綴 "/students/" 沿用舊場景命名，實際 Metis 端點名稱未知，同樣待驗證。
@@ -158,9 +186,18 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # （對應 Metis 藍隊第 01/02/04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證）
     # ".env" 是 issue #53 後續補的——對應藍隊教練手冊 vuln1（.env 權限
     # 修復），原本這條規則漏接，讀取暴露的 .env 檔案完全沒有規則涵蓋。
+    # "internal_hosts" 是 issue #65 補的——上面這段註解本來就聲稱涵蓋第
+    # 04 關（DB 存明文內網 SSH 憑證），但對照 checker.py 的
+    # check_db_creds_cleaned() 才發現真的攻擊這關是查詢 campus_db 的
+    # internal_hosts 這張表（SQL 查詢，不是讀某個檔案），原本的關鍵字
+    # 清單裡完全沒有東西抓得到這種指令，是聲稱涵蓋、實際沒涵蓋的落差，
+    # 不是新缺口。
     DetectionRule(
         "falco-sensitive-file", "T1005", "high",
-        _any(_message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password"), _message_contains(".env")),
+        _any(
+            _message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password"),
+            _message_contains(".env"), _message_contains("internal_hosts"),
+        ),
     ),
     # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
     # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
