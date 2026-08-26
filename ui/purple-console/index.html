@@ -40,23 +40,21 @@
      element.hidden 實際上不會真的隱藏它們。這條規則用 !important 保證
      hidden 屬性永遠贏，不用逐一拿掉每個 class 的 display。 */
   [hidden] { display: none !important; }
-  /* overflow:hidden 只是防捲軸的保險——fitStage() 已經用 Math.min(寬,高)
-     算好整張畫布一定塞得進視窗，正常情況不會有內容真的被裁到，這條只
-     防縮放計算差個幾 px 的捨入誤差逼出捲軸。 */
+  /* overflow:hidden 是防捲軸的保險——.stage 本身也設了 overflow:hidden，
+     這條只防萬一有元素溢出邊界時逼出捲軸。 */
   html, body { margin: 0; background: var(--color-bg); color: var(--color-text); overflow: hidden; }
   body {
     font-family: 'Inter', 'Noto Sans TC', system-ui, sans-serif;
     padding: 16px 20px 20px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    min-height: 100vh;
+    display: flex; flex-direction: column; align-items: stretch; justify-content: stretch;
+    height: 100vh;
   }
   a { color: var(--color-accent-300); text-decoration: none; }
   a:hover { color: var(--color-accent-200); }
 
   /* kiosk 模式（?kiosk 網址參數）：純投影用，body padding 歸零，把整個
-     視窗高度讓給 .stage-wrap，fitStage() 會自己量到新的可用高度，不用
-     額外改縮放邏輯。頁面現在只剩 .stage 這一塊內容，沒有另外的標題列/
-     控制列要藏了。 */
+     視窗高度讓給 .stage-wrap（純 CSS 100% 撐滿，不用額外的 JS 邏輯）。
+     頁面現在只剩 .stage 這一塊內容，沒有另外的標題列/控制列要藏了。 */
   body.kiosk { padding: 0; }
 
   /* 連線位址／重連／狀態／難度切換——除錯跟臨時手動切換用，不是給觀眾
@@ -68,16 +66,22 @@
   #status-dot.ok { background: #37e08a; }
   #status-dot.err { background: #ff4d5e; }
 
-  .stage-wrap { overflow: hidden; border-radius: 16px; }
+  /* 原本是固定 1920×1080 畫布＋JS transform:scale 整體縮放，縮放比取
+     Math.min(寬,高) 保證不裁切——代價是視窗長寬比跟 16:9 對不上時（例如
+     比較扁寬的螢幕）兩側會留白。改成 .stage-wrap／.stage 直接用 100%
+     撐滿 body 分配到的可用空間，不再有固定比例畫布，卡片跟著視窗實際
+     形狀重新分配寬高，兩側不會再留白。內部各卡片的格子尺寸原本就是
+     JS 量測 DOM 實際渲染尺寸反推的（見 fitCellLayout()），不受這個改動
+     影響，輪詢週期（POLL_MS）到下一輪就會自動用新尺寸重算。 */
+  .stage-wrap { flex: 1; min-height: 0; width: 100%; overflow: hidden; border-radius: 16px; }
   .stage {
-    width: 1920px; height: 1080px; flex-shrink: 0; box-sizing: border-box;
+    width: 100%; height: 100%; box-sizing: border-box;
     background: radial-gradient(90% 70% at 8% -10%, #1e2133 0%, #161826 55%, #101220 100%);
     box-shadow: var(--shadow-md); border-radius: 14px; padding: 28px 33.6px;
     display: flex; flex-direction: column; gap: 22.4px;
-    transform-origin: top left;
-    /* 固定 1920×1080 的畫布，內部任何一塊（面板文字變大、載入中狀態…）
-       撐爆自己配額時，寧可視覺上被裁掉，也不要讓 .stage-wrap 因為內容
-       溢出跑出捲軸——這頁是投影給全場看的公開看板，捲軸比裁切更糟。 */
+    /* 內部任何一塊（面板文字變大、載入中狀態…）撐爆自己配額時，寧可
+       視覺上被裁掉，也不要讓 .stage-wrap 因為內容溢出跑出捲軸——這頁
+       是投影給全場看的公開看板，捲軸比裁切更糟。 */
     overflow: hidden;
   }
 
@@ -99,8 +103,7 @@
   .stat-tile.clickable { cursor: pointer; }
   .stat-tile.clickable:hover { background: var(--color-neutral-800); }
   /* 明細卡片——position:relative 掛在被點的 tile 本身上，absolute 定位
-     用的是父層 padding box，不受 .stage 的 transform:scale 影響，不用
-     另外算縮放係數。z-index 蓋過下面的 board-row 面板。 */
+     用的是父層 padding box。z-index 蓋過下面的 board-row 面板。 */
   .tile-popup { position: absolute; top: calc(100% + 8px); left: 0; z-index: 20; min-width: 280px; max-width: 440px; max-height: 320px; overflow-y: auto; background: var(--color-neutral-900); border: 1px solid var(--color-divider); border-radius: 8px; box-shadow: 0 12px 28px rgba(0,0,0,0.45); padding: 6px; cursor: default; }
   .tile-popup .popup-title { font-size: 14px; color: var(--color-neutral-500); padding: 4px 8px 8px; border-bottom: 1px solid var(--color-divider); margin-bottom: 4px; }
   .tile-popup .popup-row { display: flex; gap: 10px; padding: 5px 8px; font-size: 15px; white-space: nowrap; }
@@ -120,7 +123,12 @@
   .empty-banner { display: flex; align-items: center; gap: 16.8px; padding: 11.2px 22.4px; border-radius: 8px; background: var(--color-accent-900); border: 1px solid var(--color-accent-700); font-size: 22px; color: var(--color-accent-200); flex-shrink: 0; }
   .error-banner { display: flex; align-items: center; gap: 16.8px; padding: 11.2px 22.4px; border-radius: 8px; background: #3a1620; border: 1px solid #ff4d5e; font-size: 20px; color: #ff9aa4; flex-shrink: 0; }
 
-  .board-row { display: grid; grid-template-columns: 430px minmax(0, 1fr) 430px; gap: 22.4px; height: 525px; flex-shrink: 0; }
+  /* height 原本寫死 525px（配合固定 1920×1080 畫布算出來的比例），現在
+     .stage 用 flex-direction:column 撐滿實際視窗高度，改成用 flex-grow
+     比例（跟下面 .shell-row 的 1 對比，525:394≈1.33:1，是原本固定
+     px 版面本來的比例）分配剩餘高度，不寫死數字，也不改變原本上下兩排
+     的相對高度觀感。 */
+  .board-row { display: grid; grid-template-columns: 430px minmax(0, 1fr) 430px; gap: 22.4px; flex: 1.33; min-height: 0; }
   /* overflow:hidden 是最後一道防線——量測式排版（見 renderBreachPanel 的
      fitCellLayout()）已經會盡量算出塞得下的尺寸，這條只是保證萬一算錯
      也不會有元素跑到卡片外面，不是排版邏輯本身。 */
@@ -1595,9 +1603,11 @@
 
   // Shell 面板該顯示幾行不寫死常數——量測 .shell-body 實際能放下多少行
   // （用 CSS 算出來的 padding/line-height/gap 反推），面板高度以後因版面
-  // 調整跟著變，這裡不用手動跟著猜一個新數字。舞台是固定 1920×1080 版面
-  // 用 CSS transform 縮放（見 fitStage()），縮放不影響量到的 px 值，所以
-  // 只要沒改版面結構，量一次就穩定，不用綁 resize 重算。
+  // 調整跟著變，這裡不用手動跟著猜一個新數字。.stage 現在是 CSS 100%
+  // 撐滿視窗（不是固定 1920×1080＋transform 縮放），resize 會真的改變
+  // .shell-body 的實際渲染尺寸——但這支只在每次 refresh() 輪詢時被呼叫
+  // （見下面兩處呼叫處），resize 後最多等一個 POLL_MS 週期就會用新尺寸
+  // 重算，不用額外綁 resize 事件。
   // 這支算的是「假設每筆歷史紀錄只佔一行」時塞得下幾筆——長指令現在會
   // 換行到最多兩行（見 .shell-body .text 的 line-clamp），實際佔用高度
   // 可能比這裡算出來的多。刻意不改成保守估計（假設每筆都是兩行）：那樣
@@ -1835,33 +1845,13 @@
     }
   }
 
-  // 寬高都納入計算、取較小的縮放比——保證整張 1920×1080 畫布一定完整
-  // 可見，不會被裁掉；長寬比對不上視窗時，代價是上下或左右留一點空白
-  // （body 用 flex 置中），不是裁切。用 window.innerWidth/Height 量viewport
-  // 本身，不是量 .stage-wrap（它的尺寸就是這個函式要算出來的結果，量
-  // 自己會循環依賴）。
-  function fitStage() {
-    var wrap = document.querySelector(".stage-wrap");
-    var stage = document.getElementById("stage");
-    var bodyStyle = getComputedStyle(document.body);
-    var padX = parseFloat(bodyStyle.paddingLeft) + parseFloat(bodyStyle.paddingRight);
-    var padY = parseFloat(bodyStyle.paddingTop) + parseFloat(bodyStyle.paddingBottom);
-    var availableW = window.innerWidth - padX;
-    var availableH = window.innerHeight - padY;
-    var scale = Math.min(availableW / 1920, availableH / 1080);
-    stage.style.transform = "scale(" + scale + ")";
-    wrap.style.width = (1920 * scale) + "px";
-    wrap.style.height = (1080 * scale) + "px";
-  }
-  window.addEventListener("resize", fitStage);
-  // ?kiosk 網址參數：投影用，body padding 歸零，讓 fitStage() 量到更大
-  // 的可用空間——不用另外改 fitStage() 本身，它本來就是即時量測
-  // window.innerWidth/Height 減掉 body padding，padding 一變它自己會
-  // 吃到新的可用尺寸。
+  // .stage-wrap／.stage 現在是純 CSS 100% 撐滿 body 分配的可用空間（見
+  // CSS 端註解），不用 JS 算縮放比例、不用監聽 resize——瀏覽器自己處理。
+  // ?kiosk 網址參數：投影用，body padding 歸零，讓 .stage-wrap 撐滿整個
+  // 視窗，純 CSS class 切換，不需要額外的 JS 邏輯。
   if (new URLSearchParams(location.search).has("kiosk")) {
     document.body.classList.add("kiosk");
   }
-  fitStage();
 
   renderBreachPanel([]);
   renderBlueProgress([], 0);
