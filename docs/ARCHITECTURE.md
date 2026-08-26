@@ -144,6 +144,6 @@ Metis 把紅／藍隊的操作跟判分結果直接寫進 host 端檔案，沒�
 `refreshBreachPanel(apiBase, ...)`——兩支若同時 fire-and-forget，攻擊拓樸讀到的會是上一輪的舊快取（第一次
 載入時是初始值 `0`，格數會誤退回保底的 6 格）。
 
-各面板的顯示邏輯（顏色分類、桑基圖四段式流向、Shell 面板自動換行等 UI 細節）跟前端額外的雜訊過濾
+各面板的顯示邏輯（顏色分類、桑基圖三段式流向、Shell 面板自動換行等 UI 細節）跟前端額外的雜訊過濾
 （`isNoiseMessage()`／`collapseBursts()`，只影響畫面不影響資料庫）見
 [README「Purple Console」](../README.md#purple-console投影戰況板)一節。
