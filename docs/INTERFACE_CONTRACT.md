@@ -151,6 +151,15 @@ each Red event:
    flips fail→pass). Both signals are required — the keyword alone might
    be a typo'd command that didn't actually fix anything; the
    remediation event alone doesn't prove it's related to this Red action.
+   issue #65: when the Red event's classified technique has a known
+   correspondence to one or more checker.py checks
+   (`DetectionRule.related_check_ids` in `detections.py`, non-empty for
+   only 5 of the 18 rules — most attack techniques don't map to any of
+   the 7 checks at all), the candidate `blue.remediation` event's
+   `metadata.check_id` must be one of those checks, not just any
+   remediation in the window. Techniques with no known mapping keep the
+   original loose behavior (any remediation counts) — this deliberately
+   doesn't try to force a match where none is known to exist.
 3. **No match on either path** → `visibility_gap` if there was no Blue
    event nearby at all, `detection_gap` if something matched on timing
    but wasn't recognized as a detection/response.

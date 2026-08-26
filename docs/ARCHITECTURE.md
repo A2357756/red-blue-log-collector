@@ -51,7 +51,7 @@ flowchart TB
     BD --> PB
 
     subgraph ANALYSIS["analysis.py"]
-        CORR["correlate()<br/>比對紅/藍事件、套用 detections.py 15 條規則"]
+        CORR["correlate()<br/>比對紅/藍事件、套用 detections.py 18 條規則"]
     end
     NE --> CORR
 
@@ -115,15 +115,19 @@ Metis 把紅／藍隊的操作跟判分結果直接寫進 host 端檔案，沒�
   這條路徑完全用不到**，保留給以後真的接上告警系統。
 - **`hit`＋`detection_method="response"`**：事後應對路徑（5 分鐘窗）——藍隊 cmdlog 出現回應關鍵字
   （`chmod`／`iptables`／`sudoers` 等）**且** `checker.py` 驗到對應檢查從 fail 翻 pass（`blue.remediation`
-  事件），兩者缺一不可。1 分鐘內算快速應對，超過算延遲應對。
+  事件），兩者缺一不可。1 分鐘內算快速應對，超過算延遲應對。issue #65 起，如果這次紅隊技術有對應到
+  checker.py 的具體檢查（`detections.py` 的 `DetectionRule.related_check_ids`，18 條規則裡只有 5 條有
+  對應），還要求 `blue.remediation` 是那一項檢查才算數——不是隨便補一項不相關的漏洞就算應對了這次攻擊，
+  沒有對應表的技術維持原本的寬鬆判定。
 - **`hit`＋`detection_method="autonomous"`（`red: null`）**：紅隊完全沒動作，藍隊自己抓到並修好，一樣要求
   雙訊號在 5 分鐘窗口內同時成立。
 - **`visibility_gap`／`detection_gap`**：兩條路徑都沒配對到——前者完全沒有藍隊訊號，後者有訊號但不構成
   偵測/應對。
 
-同一步也套用 [`detections.py`](../src/rbcollector/detections.py) 的 15 條規則（見
+同一步也套用 [`detections.py`](../src/rbcollector/detections.py) 的 18 條規則（見
 [`docs/DETECTION_RULES.md`](DETECTION_RULES.md)），命中時幫該列多標上 `rule_id`／`technique`／`severity`
-——這**不會**改變上面四種狀態的判定，只是額外的分類標籤。
+——多數規則只是額外的分類標籤，不影響上面四種狀態的判定；但 5 條有 `related_check_ids` 對應表的規則
+是例外（見上方事後應對路徑的說明），這幾條的分類結果會反過來限制哪些 `blue.remediation` 算數。
 
 ### 3. `correlate()` → API → Purple Console 面板
 

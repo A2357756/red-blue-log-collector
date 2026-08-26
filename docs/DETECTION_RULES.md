@@ -6,9 +6,12 @@
 事件的 `message`（cmdlog 裡攻擊者實際打的終端機指令）或 `destination` 是否出現標記，依 `group_by` 在
 `window_seconds` 內分組，累計次數超過 `threshold` 才算一次偵測——對應 Grafana「> N / 1 分鐘」的 firing 條件。
 
-這份文件只列規則本身怎麼比對；`hit`／`detection_gap`／`visibility_gap` 這個狀態怎麼決定，是
-[`analysis.py`](../src/rbcollector/analysis.py) 的 `correlate()` 另外算的，規則命中與否**不會**改變那個狀態，
-只在命中時額外幫該列標上 `rule_id`／`technique`／`severity`（見 [`docs/INTERFACE_CONTRACT.md`](INTERFACE_CONTRACT.md#detection-rules)）。
+這份文件只列規則本身怎麼比對；`hit`／`detection_gap`／`visibility_gap` 這個狀態主要是
+[`analysis.py`](../src/rbcollector/analysis.py) 的 `correlate()` 另外算的，規則命中時額外幫該列標上
+`rule_id`／`technique`／`severity`（見 [`docs/INTERFACE_CONTRACT.md`](INTERFACE_CONTRACT.md#detection-rules)）。
+**issue #65 起有例外**：`related_check_ids` 非空的規則（下表最後一欄有寫具體 `vuln` 編號的那幾條），事後
+應對比對（`_find_response_action()`）會要求配到的 `blue.remediation` 是同一項 checker.py 檢查才算 `hit`，
+不是任何修補都算數——這種情況下規則分類確實會反過來影響狀態判定，不再是單純「事後貼標籤」。
 資料流全貌（Metis 檔案 → receiver → analysis.py → Purple Console）見 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)。
 
 ## 命中判定怎麼運作
@@ -20,8 +23,13 @@
   值（預設 `source_ip`）在 `window_seconds` 秒的滑動窗內，累計命中次數要**超過** `threshold`（`count > threshold`）
   該筆事件才算數。`threshold=0`（多數規則的預設值）代表窗內出現 1 次就算命中；`threshold=1` 代表窗內要
   出現 2 次以上才算數，以此類推。
+- **`DetectionRule.related_check_ids`**（issue #65）：這個技術對應到 checker.py 哪幾項檢查（`"vuln1"` 這種
+  前綴，跟 `blue_score_receiver.py` 的 `_check_label()` 拆字首用同一個慣例）。18 條規則裡只有 5 條有已知
+  對應（下表最後一欄），其餘是純攻擊/偵查手法，checker.py 的 7 項判分題目裡沒有一項在驗證「這個有沒有被
+  擋下來」——這些技術的事後應對比對維持原本寬鬆判定（任何 `blue.remediation` 都算），不會因為做這個功能
+  反而讓它們永遠配不上。
 
-## 規則清單（共 15 條，7 條 `high`／8 條 `medium`）
+## 規則清單（共 18 條，10 條 `high`／8 條 `medium`）
 
 嚴重度分兩級：`medium` 是「只代表嘗試，系統沒辦法確認真的得手」的技術（`sqli-injection-burst`／
 `sqli-injection-burst-target`／`webshell-upload-target`／`egress-anomaly-target` 這幾條連規則自己的
@@ -43,7 +51,10 @@
 | `cron-persistence-target` | T1053 | high | `message` 含 `crontab`／`/etc/cron`／`system_backup.sh` | 窗內 >0 次（60s） | 第 05 關：`/opt/scripts/system_backup.sh` 這支 root 排程腳本權限過寬（issue #65 對照 checker.py 才發現真的攻擊是直接改這支腳本，不會出現 `crontab` 字樣，補上腳本路徑本身） |
 | `account-discovery-target` | T1087 | medium | `destination` 開頭是 `/students/` | 窗內 >5 次（即 6 次以上，60s，`group_by=source_ip`） | — |
 | `falco-command-exec` | T1059 | high | `message` 含 `python -c` 或 `perl -e`（取得殼後常見 one-liner） | 窗內 >0 次（60s） | — |
-| `falco-sensitive-file` | T1005 | high | `message` 含 `/etc/shadow`／`id_rsa`／`db_password`／`.env`／`internal_hosts` | 窗內 >0 次（60s） | 第 01／02／04 關：`.env` 外洩 MySQL root 密碼（vuln1）、`/etc/shadow` 權限過寬（vuln2）、`campus_db.internal_hosts` 查詢（vuln4，issue #65 對照 checker.py 才發現原本沒有關鍵字抓得到這關的 SQL 查詢語法） |
+| `env-exposure-target` | T1005 | high | `message` 含 `.env` | 窗內 >0 次（60s） | 第 01 關：`.env` 外洩 MySQL root 密碼（vuln1） |
+| `shadow-permission-target` | T1005 | high | `message` 含 `/etc/shadow` | 窗內 >0 次（60s） | 第 02 關：`/etc/shadow` 權限過寬（vuln2） |
+| `db-creds-query-target` | T1005 | high | `message` 含 `internal_hosts` | 窗內 >0 次（60s） | 第 04 關：`campus_db.internal_hosts` 查詢（vuln4，issue #65 對照 checker.py 才發現原本沒有關鍵字抓得到這關的 SQL 查詢語法） |
+| `falco-sensitive-file` | T1005 | high | `message` 含 `id_rsa`／`db_password` | 窗內 >0 次（60s） | — （泛用的憑證檔案讀取，不是這個場地設計的特定漏洞，沒有對應的 checker.py 檢查） |
 | `port-scan-target` | T1595 | medium | `message` 含 `nmap` 或 `masscan` | 窗內 >0 次（60s） | — |
 | `lateral-movement-target` | T1021 | medium | `message` 含 `ssh `（尾隨空白）／`smbclient`／`psexec`／`docker exec` | 窗內 >0 次（60s） | — |
 | `exfiltration-target` | T1048 | high | `message` 含 `scp `／`rsync`／`curl -t` | 窗內 >0 次（60s） | — |

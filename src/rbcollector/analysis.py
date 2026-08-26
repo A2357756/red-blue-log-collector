@@ -4,10 +4,23 @@ from datetime import datetime
 from statistics import median
 from typing import Any
 
-from rbcollector.detections import evaluate_detections
+from rbcollector.detections import DETECTION_RULES, evaluate_detections
+
+# issue #65：技術（規則 id）→ 對應到 checker.py 哪幾項檢查，事後應對
+# 比對要用這個決定「這次要不要驗證修的漏洞對不對得上」。從 DETECTION_RULES
+# 反查，不是另外編一份——規則本身的 related_check_ids 才是唯一出處，避免
+# 這裡跟 detections.py 各寫一份、之後改規則忘記同步。
+_RELATED_CHECK_IDS_BY_RULE: dict[str, tuple[str, ...]] = {r.id: r.related_check_ids for r in DETECTION_RULES}
 
 
-def correlate(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def correlate(events: list[dict[str, Any]], technique_hits: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """technique_hits：evaluate_detections(events) 的結果（event_id ->
+    {rule_id, technique, severity}），issue #65 用來查這次紅隊事件的
+    技術有沒有對應到 checker.py 的檢查，事後應對比對才知道要不要驗證
+    check_id。summarize() 呼叫時會帶入自己算好的那份，這裡不重算一次；
+    直接呼叫 correlate()（如測試）不帶就自己算，維持向後相容。"""
+    if technique_hits is None:
+        technique_hits = evaluate_detections(events)
     reds = [e for e in events if e.get("team") == "red"]
     blues = [e for e in events if e.get("team") == "blue"]
     results: list[dict[str, Any]] = []
@@ -48,7 +61,12 @@ def correlate(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # issue #33：30 秒即時偵測沒找到告警，不代表藍隊完全沒處理——用
         # 獨立的 5 分鐘窗口找「事後應對」（封鎖/修補），跟上面的即時偵測
         # 窗口分開算，見 _find_response_action() 的說明。
-        response = _find_response_action(red, blues)
+        # issue #65：這次紅隊技術如果有對應到 checker.py 的檢查
+        # （related_check_ids 非空），要求配到的 remediation 是那幾項
+        # 檢查其中之一，不能隨便補一項不相關的漏洞就算應對了這次攻擊。
+        tag = technique_hits.get(red.get("event_id"))
+        required_check_ids = _RELATED_CHECK_IDS_BY_RULE.get(tag["rule_id"], ()) if tag else ()
+        response = _find_response_action(red, blues, required_check_ids)
         if response is not None:
             results.append({
                 "red": red,
@@ -58,13 +76,18 @@ def correlate(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "detection_method": "response",
             })
             _claim(response)
-            # 這筆紅隊事件能配對到事後應對，代表窗口內至少有一筆
-            # blue.remediation 成立（見 _find_response_action 的
-            # has_remediation 檢查）——把它也標記已使用，不然下面
-            # 「藍隊自主修補」還會把同一筆 remediation 再單獨列一次。
+            # 這筆紅隊事件能配對到事後應對，代表窗口內至少有一筆符合
+            # required_check_ids 的 blue.remediation 成立（見
+            # _find_response_action 的 _remediation_matches 檢查）——只
+            # 標記真的符合條件的那幾筆已使用，不是窗內任何 remediation
+            # 都標記：不然沒對應到這次攻擊的別項檢查也會被錯誤標成
+            # 「已用掉」，之後別的紅隊事件或「藍隊自主修補」段落就配不到它。
             for candidate in blues:
-                if _is_remediation_event(candidate) and _within_response_window(red.get("observed_at"), candidate):
-                    _claim(candidate)
+                if not _is_remediation_event(candidate) or not _within_response_window(red.get("observed_at"), candidate):
+                    continue
+                if required_check_ids and (candidate.get("metadata") or {}).get("check_id") not in required_check_ids:
+                    continue
+                _claim(candidate)
         else:
             results.append(fallback)
 
@@ -94,13 +117,16 @@ def correlate(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def summarize(events: list[dict[str, Any]]) -> dict[str, Any]:
-    rows = correlate(events)
+    # 只算一次，傳給 correlate()——issue #65 開始，correlate() 內部的事後
+    # 應對比對也要查這份技術分類（決定要不要驗證 check_id），跟下面幫每
+    # 一列標技法用的是同一份結果，不要各自重算一次可能兜不起來的版本。
+    technique_hits = evaluate_detections(events)
+    rows = correlate(events, technique_hits)
 
     # 資料驅動偵測規則（取代 cyber 的 Grafana 告警規則，見 detections.py）
     # 幫每一列標上紅隊事件命中的技法，不動上面已經算好的
     # hit/detection_gap/visibility_gap 判定。藍隊自主修補列（row["red"]
     # 是 None）沒有紅隊事件可以比對技法，維持 None 即可。
-    technique_hits = evaluate_detections(events)
     for row in rows:
         red = row["red"]
         tag = technique_hits.get(red.get("event_id")) if red else None
@@ -204,7 +230,9 @@ def _within_response_window(anchor_observed_at: Any, blue: dict[str, Any]) -> bo
     return 0 <= delta <= _RESPONSE_WINDOW_SECONDS
 
 
-def _find_response_action(red: dict[str, Any], blues: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _find_response_action(
+    red: dict[str, Any], blues: list[dict[str, Any]], required_check_ids: tuple[str, ...] = (),
+) -> dict[str, Any] | None:
     """5 分鐘窗口內找「cmdlog 關鍵字 + checker.py 驗證」兩種訊號都成立的
     事後應對（issue #33）。只在紅隊行動之後（不含之前）的窗口內找，不是
     找「最近的任意事件」——那是 _find_match() 在做的事，這裡要更嚴格，
@@ -218,6 +246,15 @@ def _find_response_action(red: dict[str, Any], blues: list[dict[str, Any]]) -> d
     回傳 cmdlog 那筆（不是 remediation 那筆）：它的時間點通常比
     checker.py 驗證完成的時間早，latency 算的是「藍隊開始處理」而不是
     「checker.py 確認修好」，比較符合「反應時間」的直覺。
+
+    required_check_ids（issue #65）：這次紅隊技術有對應到 checker.py
+    哪幾項檢查（DetectionRule.related_check_ids，呼叫端從
+    evaluate_detections() 的結果反查出來），非空時窗內至少要有一筆
+    check_id 落在這個集合裡的 blue.remediation 才算數——不能隨便補一項
+    不相關的檢查就算應對了這次攻擊。空 tuple（多數技術沒有已知對應，
+    見 detections.py 的 DetectionRule.related_check_ids 說明）維持原本
+    「任何 remediation 都算」的寬鬆判定，不會因為做這個功能反而讓沒有
+    對照表的技術永遠配不上。
     """
     red_time = _parse(red.get("observed_at"))
     if red_time is None:
@@ -236,9 +273,16 @@ def _find_response_action(red: dict[str, Any], blues: list[dict[str, Any]]) -> d
             return None
         return delta
 
-    has_remediation = any(
-        _delta_in_window(b) is not None for b in blues if _is_remediation_event(b)
-    )
+    def _remediation_matches(blue: dict[str, Any]) -> bool:
+        if not _is_remediation_event(blue):
+            return False
+        if _delta_in_window(blue) is None:
+            return False
+        if required_check_ids and (blue.get("metadata") or {}).get("check_id") not in required_check_ids:
+            return False
+        return True
+
+    has_remediation = any(_remediation_matches(b) for b in blues)
     if not has_remediation:
         return None
 

@@ -90,22 +90,35 @@ class DetectionRule:
     group_by: str = "source_ip"
     window_seconds: int = 60
     threshold: int = 0  # 窗內累計次數要 > threshold 才算命中
+    # issue #65：這個技術對應 checker.py 哪幾項檢查（"vuln1"／"vuln3"
+    # 這種前綴，跟 blue_score_receiver.py 的 _check_label() 拆字首用的
+    # 是同一個慣例）。空 tuple（預設值，多數規則）代表沒有已知對應——
+    # 15 條規則裡只有 5 條有真的對應到 checker.py 的 7 項檢查，其餘是
+    # 純攻擊/偵查手法，判分題目裡沒有一項在驗證「這個有沒有被擋下來」。
+    # analysis.py 的事後應對比對只在這個欄位非空時才要求 check_id 對得
+    # 上，空的維持原本寬鬆的「時間/地點/關鍵字對得上就算」判定，不會
+    # 因為做這個功能反而讓沒有對應表的技術永遠配不上。
+    related_check_ids: tuple[str, ...] = ()
 
 
-#: 總共 15 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
+#: 總共 18 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
 #: 11 條，關鍵字大致都對得上真實用法——除了 webshell 規則太窄；另外補
 #: 了 T1595/T1021/T1048 三條前端 TECHNIQUE_LABELS 早就定義、但完全沒有
 #: 規則會產生的技術標籤，跟對照藍隊教練手冊 7 項檢查後發現漏接的
-#: T1611 容器逃逸，外加 T1005 補上 .env 這個關鍵字）。
+#: T1611 容器逃逸，外加 T1005 補上 .env 這個關鍵字。issue #65 後續把
+#: 原本一條 falco-sensitive-file 拆成 4 條——env-exposure-target／
+#: shadow-permission-target／db-creds-query-target 各自對應到 checker.py
+#: 一項具體檢查，方便事後應對比對做 related_check_ids 結構化驗證，
+#: id_rsa／db_password 這兩個沒有已知對應的留在 falco-sensitive-file）。
 #:
 #: severity 重新校準：原本 11 條 high／4 條 medium（73% high），時間軸/
 #: Red Shell 上標高危險度的金色亮框（見 ui/purple-console/index.html 的
 #: severity-high）因此幾乎套在每一列有分類到的紅隊行動上，失去凸顯效果。
 #: 改成「只是嘗試、系統沒辦法確認真的得手」的技術降成 medium（sqli 兩條、
 #: webshell 上傳、egress-anomaly——這幾條連規則自己的註解都寫明是嘗試/
-#: 讀取，不代表資料真的被偷走或後門真的能執行），現在 7 條 high／8 條
-#: medium，金色框只留給「指令一旦執行就代表已經拿到實質好處」的動作
-#: （提權、反彈殼、cron 持久化、讀到真憑證、外洩、容器逃逸）。
+#: 讀取，不代表資料真的被偷走或後門真的能執行），金色框只留給「指令一旦
+#: 執行就代表已經拿到實質好處」的動作（提權、反彈殼、cron 持久化、讀到
+#: 真憑證、外洩、容器逃逸）。
 DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1190 Exploit Public-Facing Application：自動化 SQLi 工具。medium
     # 不是 high——sqlmap 掃描代表「正在嘗試」，這個系統沒有辦法確認資料
@@ -139,6 +152,7 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
             _message_contains("webshell"),
             _message_matches(r"@[\w./-]+\.(php[3-7]?|jspx?|aspx?)\b"),
         ),
+        related_check_ids=("vuln6",),  # issue #65：checker.py 的 vuln6_webshell_bonus
     ),
     # T1548 Abuse Elevation Control Mechanism：sudo 搭 GTFOBins 二進位提權。
     # issue #65 查證：對照 checker.py 原始碼（check_sudoers_vuln()）才發現
@@ -152,6 +166,7 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule(
         "local-privesc-target", "T1548", "high",
         _all(_message_contains("sudo"), _any(_message_contains("find"), _message_contains("vim"))),
+        related_check_ids=("vuln3",),  # issue #65：checker.py 的 vuln3_sudoers_vim
     ),
     # T1552 Unsecured Credentials：打雲端 metadata endpoint 的經典 SSRF 手法。
     # medium 不是 high——這條規則自己原本就留白（見上方 module docstring
@@ -174,6 +189,7 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule(
         "cron-persistence-target", "T1053", "high",
         _any(_message_contains("crontab"), _message_contains("/etc/cron"), _message_contains("system_backup.sh")),
+        related_check_ids=("vuln5",),  # issue #65：checker.py 的 vuln5_backup_script
     ),
     # T1087 Account Discovery：短時間內掃很多不同 id 的同一類端點——
     # 只判定「掃很多」，不判定「讀到不該讀的資料」，是刻意留白（見上方 docstring）。
@@ -182,22 +198,28 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1059：取得執行環境後常見的 exec one-liner，跟 command-injection-target
     # 分開抓是因為這條是「拿到殼之後跑腳本」而不是「取得殼本身」
     DetectionRule("falco-command-exec", "T1059", "high", _any(_message_contains("python -c"), _message_contains("perl -e"))),
-    # T1005 Data from Local System：讀取密碼／憑證檔案
-    # （對應 Metis 藍隊第 01/02/04 關：DB 密碼檔、系統密碼雜湊檔、內網主機 SSH 憑證）
-    # ".env" 是 issue #53 後續補的——對應藍隊教練手冊 vuln1（.env 權限
-    # 修復），原本這條規則漏接，讀取暴露的 .env 檔案完全沒有規則涵蓋。
-    # "internal_hosts" 是 issue #65 補的——上面這段註解本來就聲稱涵蓋第
-    # 04 關（DB 存明文內網 SSH 憑證），但對照 checker.py 的
-    # check_db_creds_cleaned() 才發現真的攻擊這關是查詢 campus_db 的
-    # internal_hosts 這張表（SQL 查詢，不是讀某個檔案），原本的關鍵字
-    # 清單裡完全沒有東西抓得到這種指令，是聲稱涵蓋、實際沒涵蓋的落差，
-    # 不是新缺口。
+    # T1005 Data from Local System：讀取密碼／憑證檔案。issue #65：原本
+    # 一條規則吃 5 個關鍵字，但只有 3 個真的對應到 checker.py 的具體檢查
+    # （每個各對應不同一項），要各自結構化比對就不能再共用一條規則、
+    # 一起命中——拆成 3 條各自對應一項 check，其餘兩個沒有已知對應
+    # （`id_rsa`／`db_password`，泛用的憑證檔案讀取，不是這個場地設計的
+    # 特定漏洞）留在 falco-sensitive-file 這條，維持原本沒有 check 限制
+    # 的寬鬆判定。
+    DetectionRule(
+        "env-exposure-target", "T1005", "high", _message_contains(".env"),
+        related_check_ids=("vuln1",),  # checker.py 的 vuln1_env_exposure
+    ),
+    DetectionRule(
+        "shadow-permission-target", "T1005", "high", _message_contains("/etc/shadow"),
+        related_check_ids=("vuln2",),  # checker.py 的 vuln2_shadow_perm
+    ),
+    DetectionRule(
+        "db-creds-query-target", "T1005", "high", _message_contains("internal_hosts"),
+        related_check_ids=("vuln4",),  # checker.py 的 vuln4_db_creds
+    ),
     DetectionRule(
         "falco-sensitive-file", "T1005", "high",
-        _any(
-            _message_contains("/etc/shadow"), _message_contains("id_rsa"), _message_contains("db_password"),
-            _message_contains(".env"), _message_contains("internal_hosts"),
-        ),
+        _any(_message_contains("id_rsa"), _message_contains("db_password")),
     ),
     # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
     # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
@@ -231,6 +253,7 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
             _all(_message_contains("docker"), _message_contains("--privileged")),
             _message_matches(r"-v\s+/:/"),
         ),
+        related_check_ids=("vuln7",),  # issue #65：checker.py 的 vuln7_docker_escape
     ),
 )
 
