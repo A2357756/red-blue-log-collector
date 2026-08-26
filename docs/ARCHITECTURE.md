@@ -51,7 +51,7 @@ flowchart TB
     BD --> PB
 
     subgraph ANALYSIS["analysis.py"]
-        CORR["correlate()<br/>比對紅/藍事件、套用 detections.py 15 條規則"]
+        CORR["correlate()<br/>比對紅/藍事件、套用 detections.py 18 條規則"]
     end
     NE --> CORR
 
@@ -113,17 +113,29 @@ Metis 把紅／藍隊的操作跟判分結果直接寫進 host 端檔案，沒�
 
 - **`hit`＋`detection_method="alert"`**：即時告警路徑（30 秒窗）——這個場景藍隊沒有自動告警機制，**目前
   這條路徑完全用不到**，保留給以後真的接上告警系統。
-- **`hit`＋`detection_method="response"`**：事後應對路徑（5 分鐘窗）——藍隊 cmdlog 出現回應關鍵字
-  （`chmod`／`iptables`／`sudoers` 等）**且** `checker.py` 驗到對應檢查從 fail 翻 pass（`blue.remediation`
-  事件），兩者缺一不可。1 分鐘內算快速應對，超過算延遲應對。
+- **`hit`＋`detection_method="response"`**：事後應對路徑（5 分鐘窗），依這次紅隊技術的分類結果分三層
+  （issue #65／issue #65 後續，見 [`docs/DETECTION_RULES.md`](DETECTION_RULES.md#命中判定怎麼運作)）：
+  1. 技術有對應到 checker.py 具體檢查（`DetectionRule.related_check_ids` 非空，18 條規則裡只有 7 條）：
+     cmdlog 出現泛用回應關鍵字**且** `checker.py` 驗到那一項檢查從 fail 翻 pass（`blue.remediation`
+     事件，`check_id` 要對得上）——不是隨便補一項不相關的漏洞就算應對了這次攻擊。
+  2. 技術有分類到規則、但沒有 checker.py 對應（`related_check_ids` 空，多數技術）：改看
+     `DetectionRule.remediation_keywords`——cmdlog 命中這個技術專屬的修補關鍵字（或沒填時的泛用回應
+     關鍵字）就算數，不需要任何 `blue.remediation` 事件（反正也不會有）。
+  3. 完全沒分類到任何規則：維持最寬鬆的舊行為——cmdlog 命中泛用回應關鍵字，且窗內有任意一筆
+     `blue.remediation`（不管哪一項）。
+  三層都要求 1 分鐘內算快速應對、超過算延遲應對；同一筆藍隊事件（cmdlog 或 remediation）只能被一筆
+  紅隊事件用掉，避免像 `fail2ban` 這種同時出現在多條規則 `remediation_keywords` 清單裡的字，同時
+  「滿足」兩個不相關的攻擊。
 - **`hit`＋`detection_method="autonomous"`（`red: null`）**：紅隊完全沒動作，藍隊自己抓到並修好，一樣要求
   雙訊號在 5 分鐘窗口內同時成立。
 - **`visibility_gap`／`detection_gap`**：兩條路徑都沒配對到——前者完全沒有藍隊訊號，後者有訊號但不構成
   偵測/應對。
 
-同一步也套用 [`detections.py`](../src/rbcollector/detections.py) 的 15 條規則（見
+同一步也套用 [`detections.py`](../src/rbcollector/detections.py) 的 18 條規則（見
 [`docs/DETECTION_RULES.md`](DETECTION_RULES.md)），命中時幫該列多標上 `rule_id`／`technique`／`severity`
-——這**不會**改變上面四種狀態的判定，只是額外的分類標籤。
+——分類結果不是單純的事後貼標籤，見上方事後應對路徑的三層說明：7 條有 `related_check_ids` 對應表的規則
+要求 `blue.remediation` 的 `check_id` 對得上；其餘大多數規則靠 `remediation_keywords` 縮小事後應對比對
+的關鍵字範圍；只有完全沒分類到規則的紅隊事件才維持最寬鬆的舊判定。
 
 ### 3. `correlate()` → API → Purple Console 面板
 

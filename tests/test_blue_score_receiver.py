@@ -236,6 +236,9 @@ def test_newly_passed_check_emits_remediation_event(tmp_path):
     assert event["event_type"] == "blue.remediation"
     assert ".env 權限修復" in event["message"]
     assert event["source"] == "blue-a-01"
+    # issue #65：結構化的 check_id 字首要傳到 metadata，讓 analysis.py
+    # 比對「這次修的是不是這次攻擊對應的漏洞」，不用解析 message 文字。
+    assert event["metadata"]["check_id"] == "vuln1"
 
 
 def test_check_still_fail_does_not_emit_event(tmp_path):

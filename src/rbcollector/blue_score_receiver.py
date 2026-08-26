@@ -213,6 +213,14 @@ class BlueScoreTailer:
                 "event_type": "blue.remediation",
                 "source": report["target"],
                 "observed_at": report["timestamp"],
+                # issue #65：check_id 的字首（"vuln1" 這種，跟
+                # _check_label() 拆字首用的是同一個慣例），給
+                # analysis.py 比對「這次修的是不是這次攻擊對應的漏洞」
+                # 用。message 裡的中文標籤是給人看的，這個是給程式比對
+                # 用的結構化欄位——不放進 message 硬解析，adapters/blue.py
+                # 的 normalize() 會把整包 payload 存進 event.metadata，
+                # 不用改 NormalizedEvent schema 就能傳過去。
+                "check_id": check_id.split("_", 1)[0],
             }
             try:
                 event = blue.normalize(payload)

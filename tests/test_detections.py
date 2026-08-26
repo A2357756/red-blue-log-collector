@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from rbcollector.detections import classify_technique, evaluate_detections
+from rbcollector.detections import DETECTION_RULES, classify_technique, evaluate_detections
 
 BASE = datetime(2026, 8, 17, 11, 0, 0, tzinfo=timezone.utc)
 
@@ -176,9 +176,26 @@ def test_exfiltration_matches_scp():
 
 
 def test_sensitive_file_matches_env():
-    """issue #53 後續：對照藍隊教練手冊 vuln1（.env 權限修復）發現漏接。"""
+    """issue #53 後續：對照藍隊教練手冊 vuln1（.env 權限修復）發現漏接。
+    issue #65 後續：從 falco-sensitive-file 拆成獨立規則，方便對應
+    checker.py 的 vuln1_env_exposure 做結構化比對。"""
     tag = classify_technique(_red("e1", message="cat /var/www/html/.env"))
     assert tag["technique"] == "T1005"
+    assert tag["rule_id"] == "env-exposure-target"
+
+
+def test_sensitive_file_matches_shadow_file():
+    """issue #65：從 falco-sensitive-file 拆成獨立規則，對應
+    checker.py 的 vuln2_shadow_perm。"""
+    tag = classify_technique(_red("e1", message="cat /etc/shadow"))
+    assert tag["technique"] == "T1005"
+    assert tag["rule_id"] == "shadow-permission-target"
+
+
+def test_sensitive_file_generic_credential_files_have_no_check_mapping():
+    """id_rsa／db_password 是泛用的憑證檔案讀取，不是這個場地設計的特定
+    漏洞，維持在 falco-sensitive-file、沒有 related_check_ids。"""
+    tag = classify_technique(_red("e1", message="cat ~/.ssh/id_rsa"))
     assert tag["rule_id"] == "falco-sensitive-file"
 
 
@@ -191,7 +208,7 @@ def test_sensitive_file_matches_internal_hosts_query():
         _red("e1", message="mysql -uroot -p... -e 'select * from campus_db.internal_hosts;'")
     )
     assert tag["technique"] == "T1005"
-    assert tag["rule_id"] == "falco-sensitive-file"
+    assert tag["rule_id"] == "db-creds-query-target"
 
 
 def test_container_escape_matches_docker_socket():
@@ -220,3 +237,21 @@ def test_container_escape_does_not_match_normal_docker_exec():
     tag = classify_technique(_red("e1", message="docker exec -it blue-b-01 bash"))
     assert tag["rule_id"] == "lateral-movement-target"
     assert tag["technique"] == "T1021"
+
+
+def test_related_check_ids_mapping_locked():
+    """issue #65：鎖住技術↔checker.py check 對照表，避免以後改規則時
+    不小心弄丟或改錯這個對應關係（每項都對照 checker.py 的 CHECKS 清單
+    逐條核對過，不是憑印象編的）。沒列在這裡的規則都該是空 tuple——
+    checker.py 的 7 項檢查裡沒有對應的修補項目可以驗證。"""
+    expected = {
+        "env-exposure-target": ("vuln1",),
+        "shadow-permission-target": ("vuln2",),
+        "local-privesc-target": ("vuln3",),
+        "db-creds-query-target": ("vuln4",),
+        "cron-persistence-target": ("vuln5",),
+        "webshell-upload-target": ("vuln6",),
+        "container-escape-target": ("vuln7",),
+    }
+    actual = {r.id: r.related_check_ids for r in DETECTION_RULES if r.related_check_ids}
+    assert actual == expected
