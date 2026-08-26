@@ -296,6 +296,10 @@
   .t-row .who .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
   .t-row .who .label { font-size: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .t-row .who .raw { font-size: 14px; color: var(--color-neutral-500); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 23.2px; }
+  /* 是誰發動/修補的（r01$／a02$ 這種座位標籤）——margin-left:auto 貼齊
+     .who-main 這個 flex row 最右邊，flex-shrink:0 保證欄位窄的時候先犧牲
+     .label 的顯示寬度（本來就有 ellipsis），這個標籤不會被擠不見。 */
+  .t-row .who-main .shell-tag { margin-left: auto; flex-shrink: 0; padding-left: 8px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 14px; color: var(--color-neutral-500); }
   .t-row .bar { height: 3px; }
   .t-row .dash { height: 0; border-top: 2px dashed #ff4d5e; opacity: 0.7; }
   .t-row .miss { display: flex; align-items: center; gap: 11.2px; }
@@ -922,12 +926,17 @@
         time: fmtTime(c.red ? c.red.observed_at : (c.blue ? c.blue.observed_at : null)),
         redLabel: c.red ? (typeLabel(c.red, c.technique) || "(unclassified)") : null,
         redMessage: c.red ? c.red.message : null,
+        // source 是 seat log 檔名（"red-01"／"blue-a-01"），時間軸靠它
+        // 標出「誰發動的攻擊、誰修的」——多隊演練時光看動作類型分不出來
+        // 是哪一席，見 issue #62 那筆跨隊誤配的討論。
+        redSource: c.red ? c.red.source : null,
         // 快速應對／延遲應對／主動修補命中時直接標文字，不用 typeLabel()
         // 套 cmdlog 事件本身的 event_type（會落到「一般紀錄」這種太籠統
         // 的標籤）——blueMessage 那行照樣顯示藍隊實際打的指令（如
         // iptables DROP），標籤負責講清楚「這是什麼性質的回應」。
         blueLabel: missed ? null : (fast ? "快速應對" : (slow ? "延遲應對" : (autonomous ? "主動修補" : typeLabel(c.blue, null)))),
         blueMessage: missed ? null : (c.blue ? c.blue.message : null),
+        blueSource: missed ? null : (c.blue ? c.blue.source : null),
         missed: missed,
         fast: fast,
         slow: slow,
@@ -1056,9 +1065,21 @@
   // 原始日誌訊息，未經任何清洗，一律用 textContent 塞，不能跟第一行一樣
   // 用字串接 innerHTML——這頁是投影給全場看的公開頁面，攻擊者打的字直接
   // 進 HTML 會有 XSS 風險（跟 Red/Blue Shell 的 shellLine() 同一個理由）。
-  function whoCell(dotColor, glowColor, label, rawMessage, severityHigh) {
+  function whoCell(dotColor, glowColor, label, rawMessage, severityHigh, shellName) {
     var cell = el("span", "who" + (severityHigh ? " severity-high" : ""));
-    cell.appendChild(el("span", "who-main", '<span class="dot" style="background:' + dotColor + '; box-shadow:0 0 12px ' + glowColor + ';"></span><span class="label">' + label + "</span>"));
+    var main = el("span", "who-main", '<span class="dot" style="background:' + dotColor + '; box-shadow:0 0 12px ' + glowColor + ';"></span><span class="label">' + label + "</span>");
+    if (shellName) {
+      // 是誰發動/修補的——shellName 來自 seat log 檔名（r01$／a02$ 這種，
+      // 跟 Red/Blue Shell 面板同一套解析），不是攻擊者能控制的自由文字，
+      // 但還是用 textContent 建立，不跟前面的 dot/label 一樣拼 innerHTML
+      // 字串，習慣上不要混用兩種組法。margin-left:auto 讓它貼齊 .who-main
+      // 這個 flex row 的最右邊，加在每一列的最後面。
+      var tag = document.createElement("span");
+      tag.className = "shell-tag";
+      tag.textContent = shellName;
+      main.appendChild(tag);
+    }
+    cell.appendChild(main);
     var raw = document.createElement("span");
     raw.className = "raw";
     raw.textContent = rawMessage || "";
@@ -1076,7 +1097,7 @@
       var row = el("div", "t-row");
       row.appendChild(el("span", "time", item.time));
       if (item.redLabel) {
-        row.appendChild(whoCell("#ff4d5e", "rgba(255,77,94,0.6)", item.redLabel, item.redMessage, item.severityHigh));
+        row.appendChild(whoCell("#ff4d5e", "rgba(255,77,94,0.6)", item.redLabel, item.redMessage, item.severityHigh, redPromptFor(item.redSource)));
       } else {
         // 藍隊自主修補：沒有紅隊事件可以掛，左側留空，不套紅點。
         row.appendChild(el("span", ""));
@@ -1101,7 +1122,7 @@
         // （或還沒被這批新分類覆蓋到的其他 blueLabel）藍。
         var blueDotColor = item.fast ? "#37e08a" : item.slow ? "#9184d9" : "#4da6ff";
         var blueGlowColor = item.fast ? "rgba(55,224,138,0.6)" : item.slow ? "rgba(145,132,217,0.6)" : "rgba(77,166,255,0.6)";
-        row.appendChild(whoCell(blueDotColor, blueGlowColor, item.blueLabel, item.blueMessage, false));
+        row.appendChild(whoCell(blueDotColor, blueGlowColor, item.blueLabel, item.blueMessage, false, bluePromptFor(item.blueSource)));
       } else {
         row.appendChild(el("span", ""));
       }
@@ -1562,6 +1583,14 @@
   function bluePromptFor(source) {
     var m = /^blue-([ab])-(.+)$/.exec(String(source || ""));
     return m ? m[1] + m[2] + "$" : BLUE_PROMPT;
+  }
+
+  // 紅隊版本，同一套解析慣例——"red-01" 拆成 "r01$"。多隊演練時光看
+  // 時間軸的動作類型分不出來是哪一席發動/修補的（見 issue #62），這個
+  // 標籤加在時間軸每一列最後面用來標出來源，不只是 Shell 面板專用。
+  function redPromptFor(source) {
+    var m = /^red-(.+)$/.exec(String(source || ""));
+    return m ? "r" + m[1] + "$" : RED_PROMPT;
   }
 
   // Shell 面板該顯示幾行不寫死常數——量測 .shell-body 實際能放下多少行
