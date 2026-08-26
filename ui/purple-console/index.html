@@ -586,32 +586,28 @@
   // summarize() 本來就只在 red 存在時才標 technique（永遠是 null），
   // 不屬於「紅隊技術類型」這個桑基圖的範圍，整批排除，不是漏接。
   //
-  // 第三段（有沒有被抓到）故意拆 3 個節點：hit／detection_gap／
-  // visibility_gap 各自獨立，不像時間軸把兩種 gap 合併成同一個「未被
-  // 偵測」——桑基圖要回答的問題是「哪類攻擊容易被抓/漏抓」，detection_gap
-  // （有比對到藍隊事件、但沒被標記成正式告警）跟 visibility_gap（完全
-  // 沒比對到）是不同的漏抓成因，合併會抹掉這個資訊，是這輪特地跟使用者
-  // 確認過的設計決定（跟時間軸的簡化呈現不是同一個取捨）。
-  //
-  // 2026-08-26：原本還有第四段（怎麼抓到的：即時告警／事後應對）拿掉了
-  // ——藍隊完全沒有自動告警系統，detection_method="alert" 在真實資料裡
-  // 結構性地不會觸發（see analysis.py 的 _is_detection()，要求藍隊事件
-  // 的 message/event_type 含 "alert"/"detect"/"firing" 這類字，沒有自動
-  // 化系統的話人工打的修補指令幾乎不可能剛好含這些字）。這代表這一段
-  // 100% 只會流進「事後應對」單一節點，等於把上一段「命中」的數字原封
-  // 不動搬過來換個標籤，沒有提供任何新資訊，不是「凸顯得少見所以有意
-  // 義」，是「結構性不會有第二種結果」。detection_method 欄位跟
-  // _find_match() 的判斷邏輯本身沒有動，只是不再畫成桑基圖的一段，
-  // 以後真的接上自動告警系統可以再加回來。
-  var SANKEY_STATUS_ORDER = ["hit", "detection_gap", "visibility_gap"];
-  var SANKEY_STATUS_LABELS = { hit: "命中", detection_gap: "有比對但未告警", visibility_gap: "完全沒比對到" };
-  // 沿用時間軸既有的紅色語意（未被偵測＝危險）；detection_gap 介於中間，
-  // 用琥珀色跟純命中(綠)/完全沒比對到(紅)區隔開。色塊本身是大面積填色
-  // （不像時間軸只是一條細 bar），原本的高飽和亮色當底色會把白色標籤
-  // 文字吃掉，改用壓暗版本——visibility_gap 直接沿用這頁別處已經在用
-  // 的暗色（.breach-cell.active／.patch-cell-fill 漸層的起點色、
-  // --color-accent-700），不是另外挑的新顏色。
-  var SANKEY_STATUS_COLORS = { hit: "#1f7a52", detection_gap: "#8a5a12", visibility_gap: "#7a1f2a" };
+  // 第三段（有沒有被抓到）原本拆 3 個節點：hit／detection_gap／
+  // visibility_gap，跟時間軸的簡化呈現刻意不同——但 2026-08-26 發現
+  // detection_gap（有比對到藍隊事件、但沒被標記成正式告警）本身也是
+  // 沒什麼資訊量的類別：判定只看「30 秒內有沒有任何藍隊事件」，不看
+  // 那筆事件內容跟這次紅隊行動有沒有關係，藍隊只要在演練中持續打字，
+  // 隨手一筆剛好落在窗口內就會計入，是時間巧合而非真的偵測到什麼。
+  // 改成直接沿用時間軸已經在用、真的有意義的分類（見 buildAllActions()
+  // 旁的 classifyResponse()）：快速應對／延遲應對（事後應對依反應時間
+  // 分快慢）／未被偵測（detection_gap 併進這裡，跟 visibility_gap 同一
+  // 個「沒有真的應對」語意，這次改成跟時間軸同一種簡化）。藍隊主動修補
+  // （autonomous）不會出現在這裡——沒有紅隊事件就沒有技術可以掛，第二
+  // 段一開始就把這批列排除了，這段的三個節點只涵蓋「有對應紅隊行動」
+  // 的結果。
+  var SANKEY_STATUS_ORDER = ["fast", "slow", "missed"];
+  var SANKEY_STATUS_LABELS = { fast: "快速應對", slow: "延遲應對", missed: "未被偵測" };
+  // 直接沿用時間軸本身的顏色（#37e08a／#9184d9，見 buildAllActions()
+  // 旁 renderTimeline 那段的 bar 顏色）——這次刻意要跟時間軸看起來是
+  // 同一套語言，不是另外挑一組「大面積填色比較耐看」的壓暗版本。
+  // missed 沿用之前 visibility_gap 用過的暗紅（跟時間軸「未被偵測」用
+  // 的亮紅 #ff4d5e／#ff9aa4 同色系，但這裡是大面積色塊不是細 bar／文字，
+  // 亮色會把白色標籤吃掉，維持用壓暗版本）。
+  var SANKEY_STATUS_COLORS = { fast: "#37e08a", slow: "#9184d9", missed: "#7a1f2a" };
   // 技術類型節點統一用中性色——連結（ribbon）已經照最後一段的節點（真正
   // 的「好/壞」語意）上色，技術節點本身不需要再各自配一組顏色，避免
   // 12 種技術＋3 種結果疊出一片彩虹反而看不出重點。
@@ -651,7 +647,11 @@
 
     rows.forEach(function (c) {
       var tech = sankeyTechniqueLabel(c.technique);
-      var status = c.status;
+      // 跟時間軸同一份分類邏輯（見 classifyResponse()），不是這裡另外
+      // 猜的——fast/slow 是「事後應對」依反應時間分快慢，missed 涵蓋
+      // 原本的 detection_gap／visibility_gap 兩種沒有真的應對的情況。
+      var outcome = classifyResponse(c);
+      var status = outcome.fast ? "fast" : (outcome.slow ? "slow" : "missed");
       techCounts[tech] = (techCounts[tech] || 0) + 1;
       statusCounts[status] = (statusCounts[status] || 0) + 1;
       link12[tech] = link12[tech] || {};
@@ -703,10 +703,13 @@
   // 畫法都改成陣列，drawColumn 依欄序索引取用，欄數以後要再調整（例如
   // 真的把層級接回來、或以後又要加回第四段）不用整段重寫。
   // 2026-08-26：原本第四欄（怎麼抓到的）拿掉後，把空出來的水平空間讓
-  // 給現在的最後一欄（有沒有被抓到）——欄寬從 141 加到 270，不是隨便
-  // 挪用剩餘空間，是刻意讓終點欄變寬更像「收斂」的漏斗形狀，也讓較長
-  // 的「有比對但未告警」標籤有更多空間，不會太擠。
-  var SANKEY_COL_X = [15, 141, 380];
+  // 給現在的最後一欄（有沒有被抓到）——欄寬從 141 加到 270，是刻意讓
+  // 終點欄變寬更像「收斂」的漏斗形狀，也讓較長的標籤有更多空間。技術
+  // 欄的 x 也從 141 往右移到 200——原本緊貼著起點（起點欄結束於 33），
+  // 兩欄擠在左側、右邊一大塊留白的結果欄，看起來像兩塊而不是三段式的
+  // 流向；往右移到起點結束與結果欄開始（380）中點附近，三欄的視覺間距
+  // 才平均，讀起來才像真的三段。
+  var SANKEY_COL_X = [15, 200, 380];
   var SANKEY_NODE_W = [18, 10, 270]; // 起點：單一節點的粗幹，故意比技術細長條寬一點
   var SANKEY_LABEL_SIDE = ["none", "left", "center"]; // 起點欄不畫逐節點標籤，改畫獨立標題列（見 renderSankey）
 
@@ -880,27 +883,41 @@
   // 兩處欄位算法分開維護後兜不起來。
   var FAST_RESPONSE_MS = 60000; // 快速應對門檻：1 分鐘內
 
+  // 快速應對／延遲應對／主動修補／未被偵測的逐筆判定，buildAllActions()
+  // 跟桑基圖的 buildSankeyData() 共用同一份，避免兩處算法分開維護後
+  // 兜不起來（這頁一貫的教訓，見 buildChain 旁／isNoiseMessage 那幾處
+  // 的說明）。
+  function classifyResponse(c) {
+    // 事後應對（不分快慢）的總旗標——「修補」tile（issue #33 後續）靠
+    // 它算 responded || autonomous，拆快慢後這個總旗標還是要留著。
+    var responded = c.status === "hit" && c.detection_method === "response";
+    // 藍隊自主修補：紅隊完全沒動作，c.red 是 null（見 analysis.py 的
+    // correlate() 新增的那段）——不是「未分類的紅隊事件」，是根本沒有
+    // 紅隊事件可以掛，redLabel/redMessage 都要是 null，不能套
+    // typeLabel(null, ...) 硬湊一個標籤出來。
+    var autonomous = c.status === "hit" && c.detection_method === "autonomous";
+
+    // 舊版：給「即時告警」設計的 fast/slow（<30s/>30s），要求
+    // detection_method==="alert"——這個場景沒有自動告警，這條路徑
+    // 現實中永遠不會觸發，整段停用，換成下面針對「事後應對」本身的
+    // 快慢分色。保留註解、不刪，之後真的接上告警機制時方便復原。
+    // var fast = c.status === "hit" && !responded && !autonomous && c.latency_ms !== null && c.latency_ms !== undefined && c.latency_ms < 30000;
+    // var slow = c.status === "hit" && !responded && !autonomous && !fast;
+    var fast = responded && c.latency_ms !== null && c.latency_ms !== undefined && c.latency_ms < FAST_RESPONSE_MS; // 快速應對
+    var slow = responded && !fast; // 延遲應對
+
+    var missed = c.status !== "hit";
+    return { responded: responded, autonomous: autonomous, fast: fast, slow: slow, missed: missed };
+  }
+
   function buildAllActions(correlations) {
     return correlations.slice().reverse().map(function (c) {
-      // 事後應對（不分快慢）的總旗標——「修補」tile（issue #33 後續）靠
-      // 它算 responded || autonomous，拆快慢後這個總旗標還是要留著。
-      var responded = c.status === "hit" && c.detection_method === "response";
-      // 藍隊自主修補：紅隊完全沒動作，c.red 是 null（見 analysis.py 的
-      // correlate() 新增的那段）——不是「未分類的紅隊事件」，是根本沒有
-      // 紅隊事件可以掛，redLabel/redMessage 都要是 null，不能套
-      // typeLabel(null, ...) 硬湊一個標籤出來。
-      var autonomous = c.status === "hit" && c.detection_method === "autonomous";
-
-      // 舊版：給「即時告警」設計的 fast/slow（<30s/>30s），要求
-      // detection_method==="alert"——這個場景沒有自動告警，這條路徑
-      // 現實中永遠不會觸發，整段停用，換成下面針對「事後應對」本身的
-      // 快慢分色。保留註解、不刪，之後真的接上告警機制時方便復原。
-      // var fast = c.status === "hit" && !responded && !autonomous && c.latency_ms !== null && c.latency_ms !== undefined && c.latency_ms < 30000;
-      // var slow = c.status === "hit" && !responded && !autonomous && !fast;
-      var fast = responded && c.latency_ms !== null && c.latency_ms !== undefined && c.latency_ms < FAST_RESPONSE_MS; // 快速應對
-      var slow = responded && !fast; // 延遲應對
-
-      var missed = c.status !== "hit";
+      var outcome = classifyResponse(c);
+      var responded = outcome.responded;
+      var autonomous = outcome.autonomous;
+      var fast = outcome.fast;
+      var slow = outcome.slow;
+      var missed = outcome.missed;
       return {
         time: fmtTime(c.red ? c.red.observed_at : (c.blue ? c.blue.observed_at : null)),
         redLabel: c.red ? (typeLabel(c.red, c.technique) || "(unclassified)") : null,
