@@ -102,13 +102,26 @@ _BLUE_NET_IP_RE = re.compile(r"\b(172\.(?:29|30)\.\d{1,3}\.\d{1,3})\b")
 def blue_seat_destination(source: str, net_x: int) -> str | None:
     """藍隊座位名稱（"blue-a-01"／"blue-b-01"）＋ NET_X 算出這席自己的
     IP，套用上面 seat_net() 的公式。解析不出座位格式（非預期命名）回傳
-    None，呼叫端就不填 destination，不強行湊一個錯的值。"""
+    None，呼叫端就不填 destination，不強行湊一個錯的值。
+
+    座位編號超出範圍時最後一碼會溢出合法 IPv4 octet（0-255）——真的用
+    VM 上的一次性容器跑過這支函式才抓到：install.sh 自己靠
+    check_count() 的埠範圍限制藍隊最多 20 席（8*20+3=163，還在範圍
+    內），這裡沒有那層限制，"blue-a-99" 這種不合理的編號會算出
+    "172.30.<X>.794" 這種語法上就不是合法 IP 的字串。與其信任呼叫端
+    只會傳真的存在的座位名稱，這裡直接檢查算出來的 octet 有沒有落在
+    合法範圍，沒有就回 None——比照 install.sh 自己「上限由埠範圍夾住」
+    的精神，但用「算出來的值合不合法」自己驗證，不依賴另一份可能會
+    跟著改的席次上限常數。"""
     m = _BLUE_SEAT_RE.match(source)
     if not m:
         return None
     role, i = m.group(1), int(m.group(2))
     b = 8 * i
-    return f"172.30.{net_x}.{b + 2}" if role == "a" else f"172.29.{net_x}.{b + 3}"
+    last_octet = b + 2 if role == "a" else b + 3
+    if not (0 <= last_octet <= 255):
+        return None
+    return f"172.30.{net_x}.{last_octet}" if role == "a" else f"172.29.{net_x}.{last_octet}"
 
 
 def red_payload_from_seat_log(parsed: dict[str, Any], filename: str) -> dict[str, Any]:

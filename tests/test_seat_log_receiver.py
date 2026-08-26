@@ -95,6 +95,16 @@ def test_blue_seat_destination_unrecognized_source_returns_none():
     assert blue_seat_destination("red-01", net_x=12) is None
 
 
+def test_blue_seat_destination_out_of_range_seat_number_returns_none():
+    """真的用一次性容器跑過這支函式才抓到的 bug：座位編號太大時算出來
+    的最後一碼會超過合法 IPv4 octet（0-255），"blue-a-99" 算出
+    "172.30.<X>.794" 這種語法上就不合法的字串——install.sh 自己有
+    check_count() 的埠範圍限制擋住這種情況，這裡沒有同一層防護就得
+    自己驗證算出來的值。"""
+    assert blue_seat_destination("blue-a-99", net_x=12) is None
+    assert blue_seat_destination("blue-b-99", net_x=12) is None
+
+
 def test_blue_payload_uses_source_key_for_seat_name():
     # 之前這裡誤用 "host"，BlueAdapter 的 source 候選欄位沒有 host，會被
     # destination 候選欄位撿走，畫面上看不到席位名稱——回歸測試鎖住這個修法。
