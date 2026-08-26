@@ -28,14 +28,24 @@ jobs:
 
   # 打包成 image 給 Metis 拉：main branch 推 :latest 用於開發，git tag 推對應的
   # semver tag（如 v0.1.0）用於正式部署。用內建的 GITHUB_TOKEN 推 GHCR，不用另
-  # 外存 Docker Hub 帳密。
-  publish-image:
+  # 外存 Docker Hub 帳密。matrix 同時推兩個 image：後端 collector（repo 根目錄
+  # 的 Dockerfile）跟前端 purple-console（ui/purple-console/Dockerfile，issue
+  # 「compose.purple.yml 沒有前端服務」的修法）——兩者共用同一套版本判斷邏輯，
+  # 只有 context／image 名稱不同，用 matrix 避免兩份幾乎一樣的 job 各寫一次。
+  publish-images:
     needs: test
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        include:
+          - image: red-blue-log-collector
+            context: .
+          - image: red-blue-log-collector-console
+            context: ./ui/purple-console
     steps:
       - uses: actions/checkout@v4
 
@@ -77,18 +87,18 @@ jobs:
         if: steps.version.outputs.is_release == 'true'
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           push: true
           tags: |
-            ghcr.io/graylee0128/red-blue-log-collector:${{ steps.version.outputs.version }}
-            ghcr.io/graylee0128/red-blue-log-collector:latest
+            ghcr.io/graylee0128/${{ matrix.image }}:${{ steps.version.outputs.version }}
+            ghcr.io/graylee0128/${{ matrix.image }}:latest
 
       - name: Build and push (main branch)
         if: steps.version.outputs.is_release == 'false'
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           push: true
           tags: |
-            ghcr.io/graylee0128/red-blue-log-collector:latest
-            ghcr.io/graylee0128/red-blue-log-collector:${{ github.sha }}
+            ghcr.io/graylee0128/${{ matrix.image }}:latest
+            ghcr.io/graylee0128/${{ matrix.image }}:${{ github.sha }}
