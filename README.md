@@ -147,9 +147,9 @@ Image 版本要符合語意化版本（semver）。要發布新版本：
 
 3. CI 會：
    - 驗證 tag 版本（`v0.2.0`）跟 `pyproject.toml`（`0.2.0`）一致
-   - Build 並推送 image，兩個 tag：
-     - `ghcr.io/graylee0128/red-blue-log-collector:v0.2.0`（固定版本）
-     - `ghcr.io/graylee0128/red-blue-log-collector:latest`（開發/方便用）
+   - Build 並推送**兩個** image，各自兩個 tag：
+     - `ghcr.io/graylee0128/red-blue-log-collector:v0.2.0`／`:latest`（後端 collector API）
+     - `ghcr.io/graylee0128/red-blue-log-collector-console:v0.2.0`／`:latest`（前端戰況板，純靜態頁面，`ui/purple-console/Dockerfile`）
    - 版本對不上就失敗，並印出清楚的錯誤訊息
 
 ### 版本不一致
@@ -167,13 +167,17 @@ git push origin :refs/tags/v0.2.0
 
 - **開發環境**：用 `:latest`（永遠跟著 main 分支）
 - **正式環境**：用固定的版本 tag（例如 `:v0.2.0`）。這個 repo 自己的
-  [`docker-compose.yml`](docker-compose.yml) 目前還是本機 build（`build: .`），不是拉發布過的 image——如果要改成部署發布版 image，把下面這行 `image:` 換上去。
+  [`docker-compose.yml`](docker-compose.yml) 目前還是本機 build（`build: .`），前端 `purple-console` 也是本機 bind mount `ui/purple-console/`，都不是拉發布過的 image——如果要改成部署發布版 image，把下面這兩行 `image:` 換上去。
 
 ```yaml
 services:
   collector:
     image: ghcr.io/graylee0128/red-blue-log-collector:v0.2.0
+  purple-console:
+    image: ghcr.io/graylee0128/red-blue-log-collector-console:v0.2.0
 ```
+
+Metis 那邊拉 image 的方式見 `se-218/Metis` repo 的 `deploy/compose.purple.yml`（不在這個 repo 裡，是另一個團隊維護的部署疊加檔）。
 
 ## 介面契約
 
