@@ -721,9 +721,12 @@
   // 兩欄擠在左側、右邊一大塊留白的結果欄，看起來像兩塊而不是三段式的
   // 流向；往右移到起點結束與結果欄開始（380）中點附近，三欄的視覺間距
   // 才平均，讀起來才像真的三段。
-  var SANKEY_COL_X = [15, 200, 380];
-  var SANKEY_NODE_W = [18, 10, 270]; // 起點：單一節點的粗幹，故意比技術細長條寬一點
-  var SANKEY_LABEL_SIDE = ["none", "left", "center"]; // 起點欄不畫逐節點標籤，改畫獨立標題列（見 renderSankey）
+  var SANKEY_COL_X = [15, 90, 390];
+  // 技術欄從細長條＋左側標籤改成比照結果欄的寬版色塊＋置中疊字（使用者
+  // 要求「兩欄看起來一致」），寬度不用像結果欄那麼滿版，但要夠讓多數
+  // 技術標籤（4~6 個中文字）置中疊字不會太擠。
+  var SANKEY_NODE_W = [18, 220, 260]; // 起點：單一節點的粗幹，故意比技術欄窄一點
+  var SANKEY_LABEL_SIDE = ["none", "center", "center"]; // 起點欄不畫逐節點標籤，改畫獨立標題列（見 renderSankey）
 
   function svgEl(tag, attrs) {
     var n = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -827,28 +830,18 @@
     });
 
     // labelSide "none"：起點單一節點，不逐節點畫標籤——標題已經在上面
-    // 獨立畫過一次（見上面的 title），這裡只畫粗幹本身。"left"：技術
-    // 節點，標籤貼在細長條左邊（節點可能很薄，數量多時標籤會擠，接受
-    // 這個代價——真實場次一次通常只會用到少數幾種技法，不是 11 條規則
-    // 同時滿載）。"center"：結果/方式節點，寬版色塊本身夠大，標籤＋人數
-    // 直接疊在色塊上。
+    // 獨立畫過一次（見上面的 title），這裡只畫粗幹本身。"center"：技術／
+    // 結果節點都用這個——寬版色塊，標籤＋筆數置中疊字，兩欄視覺上統一
+    // （使用者要求技術欄比照結果欄的寬版風格，不要細長條+左側標籤）。
     function drawColumn(nodes, x, width, labelSide) {
       nodes.forEach(function (n) {
         svg.appendChild(svgEl("rect", { x: x, y: n.y, width: width, height: Math.max(n.height, 0.5), fill: n.color }));
         var cy = n.y + n.height / 2;
         if (labelSide === "none") {
           // 不畫文字，只有色塊本身。
-        } else if (labelSide === "left") {
-          // 只顯示標籤，不帶筆數——帶了筆數會讓這欄的標籤跑道越量越寬，
-          // 使用者確認過純標籤看起來比較乾淨（跟結果/方式欄不同，那兩欄
-          // 節點數少、色塊夠寬，帶筆數不會有這個問題）。
-          var t = svgEl("text", { x: x - 12, y: cy, "text-anchor": "end", "dominant-baseline": "middle", fill: "#b2b6ca", "font-size": "15" });
-          t.textContent = n.label;
-          svg.appendChild(t);
         } else {
-          // 結果／方式節點：標籤＋筆數併成一行（跟技術節點、起點標題同一種
-          // 寫法），不再疊兩行——節點很薄時（低筆數）疊兩行會讓字距比色塊
-          // 本身還高，改一行至少維持單行的可讀高度。
+          // 標籤＋筆數併成一行，不疊兩行——節點很薄時（低筆數）疊兩行會讓
+          // 字距比色塊本身還高，改一行至少維持單行的可讀高度。
           var label = svgEl("text", { x: x + width / 2, y: cy, "text-anchor": "middle", "dominant-baseline": "middle", fill: "#e9e9ed", "font-size": "16", "font-weight": "600" });
           label.textContent = n.label + "（" + n.value + " 筆）";
           svg.appendChild(label);
