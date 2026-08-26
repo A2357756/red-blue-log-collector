@@ -618,13 +618,13 @@
   // 的結果。
   var SANKEY_STATUS_ORDER = ["fast", "slow", "missed"];
   var SANKEY_STATUS_LABELS = { fast: "快速應對", slow: "延遲應對", missed: "未被偵測" };
-  // 直接沿用時間軸本身的顏色（#37e08a／#9184d9，見 buildAllActions()
-  // 旁 renderTimeline 那段的 bar 顏色）——這次刻意要跟時間軸看起來是
-  // 同一套語言，不是另外挑一組「大面積填色比較耐看」的壓暗版本。
-  // missed 沿用之前 visibility_gap 用過的暗紅（跟時間軸「未被偵測」用
-  // 的亮紅 #ff4d5e／#ff9aa4 同色系，但這裡是大面積色塊不是細 bar／文字，
-  // 亮色會把白色標籤吃掉，維持用壓暗版本）。
-  var SANKEY_STATUS_COLORS = { fast: "#37e08a", slow: "#9184d9", missed: "#7a1f2a" };
+  // fast／slow 直接沿用時間軸本身的顏色（#37e08a／#9184d9，見
+  // buildAllActions() 旁 renderTimeline 那段的 bar 顏色）——這次刻意要
+  // 跟時間軸看起來是同一套語言。missed 原本也沿用時間軸的暗紅（跟
+  // 「未被偵測」同色系但壓暗，大面積色塊配白字才看得清楚），使用者後來
+  // 要求改成黃色，跟時間軸的紅色刻意脫鉤——用暗黃/芥末色（不是亮黃）
+  // 是同一個理由：大面積色塊配白色標籤，亮色會把字吃掉。
+  var SANKEY_STATUS_COLORS = { fast: "#37e08a", slow: "#9184d9", missed: "#8a6d12" };
   // 技術類型節點——使用者指定的暗紅色（#5c0000），跟起點/結果欄的紅色
   // 系不同深淺，同一色系但區分開三個不同語意的紅（起點=紅隊主幹、
   // missed=未被偵測、這裡=手法本身），不是隨機挑的。
