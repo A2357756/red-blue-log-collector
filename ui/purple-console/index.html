@@ -358,9 +358,14 @@
      邏輯都還留著（給以後真的接上自動告警系統用），只是不再畫成桑基圖
      的一段。手刻 SVG，跟這頁其他圖形一樣沒有外部依賴（這台環境也沒裝
      Node/Bun，見 issue 討論）。
-     viewBox 用 preserveAspectRatio="none" 讓 SVG 拉伸填滿面板可用空間
-     ——內部只有矩形/貝茲曲線，非等比縮放不會出現明顯變形，換來的是
-     不用另外寫 resize 邏輯去對齊面板實際尺寸（面板高度隨版面調整）。 */
+     viewBox 用 preserveAspectRatio="xMidYMid meet" 保持等比縮放——原本用
+     "none" 拉伸填滿，理由是「內部只有矩形/貝茲曲線，非等比不會有明顯
+     變形」，但節點裡的文字標籤本來就不是矩形，非等比拉伸下字會扁掉
+     （使用者截圖回饋）。改成等比縮放後，"#73" 把固定畫布拿掉、面板變
+     流式版面之後，容器實際寬高比不再是寫死可預期的值，用等比縮放
+     换來「無論容器比例怎麼變，字都不會扁」，代價是容器比例跟 viewBox
+     （670×310）差太多時，兩側會留一點空白，不是滿版貼齊，這個代價比
+     文字變形好接受。 */
   .sankey-view { flex: 1; min-height: 0; display: flex; }
   .sankey-view svg { flex: 1; width: 100%; height: 100%; display: block; }
 </style>
@@ -482,7 +487,7 @@
       </div>
       <div class="panel-empty" id="sankey-empty">目前無對局中</div>
       <div class="sankey-view" id="sankey-view" hidden>
-        <svg id="sankey-svg" viewBox="0 0 670 310" preserveAspectRatio="none"></svg>
+        <svg id="sankey-svg" viewBox="0 0 670 310" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
     </div>
 
@@ -620,14 +625,10 @@
   // 的亮紅 #ff4d5e／#ff9aa4 同色系，但這裡是大面積色塊不是細 bar／文字，
   // 亮色會把白色標籤吃掉，維持用壓暗版本）。
   var SANKEY_STATUS_COLORS = { fast: "#37e08a", slow: "#9184d9", missed: "#7a1f2a" };
-  // 技術類型節點統一用中性色——連結（ribbon）已經照最後一段的節點（真正
-  // 的「好/壞」語意）上色，技術節點本身不需要再各自配一組顏色，避免
-  // 12 種技術＋3 種結果疊出一片彩虹反而看不出重點。原本是淺灰
-  // （#b2b6ca），那是技術欄還是細長條時挑的——改成寬版色塊置中疊白字
-  // 後，淺灰底配白字對比度不夠、字幾乎融進色塊裡（使用者截圖回饋），
-  // 套用跟上面 SANKEY_STATUS_COLORS 同一條「大面積色塊要用壓暗版本」
-  // 的教訓，改成中性色階裡的暗色（--color-neutral-800）。
-  var SANKEY_TECHNIQUE_COLOR = "#3f424d";
+  // 技術類型節點——使用者指定的暗紅色（#5c0000），跟起點/結果欄的紅色
+  // 系不同深淺，同一色系但區分開三個不同語意的紅（起點=紅隊主幹、
+  // missed=未被偵測、這裡=手法本身），不是隨機挑的。
+  var SANKEY_TECHNIQUE_COLOR = "#5c0000";
   // 起點「紅隊攻擊源」——單一節點，代表全部列出的紅隊事件，跟 RED 面板/
   // RED SHELL 同一組紅色，讓觀眾一眼認出這是紅隊那端的主幹，後面才分支
   // 出各種手法。
@@ -703,11 +704,10 @@
     };
   }
 
-  // viewBox 尺寸跟著面板實際比例調過——.shell-row 欄寬比例是 1fr／
-  // 1.33fr／1fr（issue #53 使用者確認過，桑基圖比單側 Shell 寬約 1/3），
-  // 實際渲染框大略是 670×310 這個比例（扣掉 padding/panel-head 之後量
-  // 出來的），SVG 用 preserveAspectRatio="none" 拉伸填滿——viewBox 比例
-  // 越接近真實渲染框，文字/線條被非等比拉伸變形的程度越小。
+  // viewBox 座標系維持 670×310（節點座標／字級都是照這個尺寸算的），但
+  // SVG 本身改用 preserveAspectRatio="xMidYMid meet" 等比縮放（見 CSS
+  // 端註解）——不用再追著面板實際寬高比重新校準這兩個常數，容器比例
+  // 怎麼變都不會讓字扁掉，只是比例差太多時兩側會留白。
   var SANKEY_VIEW_W = 670;
   var SANKEY_VIEW_H = 310;
   var SANKEY_NODE_GAP = 5; // 同欄節點之間的間距（viewBox 座標系）
