@@ -82,6 +82,8 @@ Purple Console 的時間軸另外套了兩層跟資料品質有關的過濾（`u
 Metis 把紅／藍隊終端機操作、判分結果直接寫進 host 端檔案，四支 receiver（[`seat_log_receiver.py`](src/rbcollector/seat_log_receiver.py)／[`blue_score_receiver.py`](src/rbcollector/blue_score_receiver.py)／[`breach_detector.py`](src/rbcollector/breach_detector.py)／[`exit_code_receiver.py`](src/rbcollector/exit_code_receiver.py)）各自 tail／poll 對應檔案（唯讀掛載進各自的 container）——不用 forwarder 腳本、不用 `/ingest/*`、不用 bearer token。哪支讀哪個檔案、怎麼判斷隊伍別、寫進哪張表，完整對照表見
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#1-metis-主機端檔案--receiver)。藍隊計分的路徑設定另見下方[藍隊計分接收器](#藍隊計分接收器)。
 
+**`NET_X`（issue #62，多隊演練才需要設）**：`correlate()` 的事後應對比對原本沒有隊伍範圍，多紅隊多藍隊同時演練時，一隊的攻擊可能被記成另一隊修補抓到的（見 issue #62）。`seat_log_receiver.py` 會從紅隊 cmdlog 解析出藍隊私網段（`172.29.`／`172.30.`）的目標 IP，並用藍隊座位名稱（`blue-a-01` 這種）＋ `NET_X` 反推出該座位自己的 IP（跟 `~/Metis/install.sh` 的 `seat_net()` 同一條公式），兩邊都填 `destination` 後，既有的比對邏輯就會自動把應對限制在同一個座位範圍內。`NET_X` 是這台 VM 自己 IP 的最後一碼，跟部署 Metis 時算出來的 `<X>` 是同一個值，留空就是修這個之前的行為（不分隊伍）。
+
 ## 藍隊計分接收器
 
 Metis 的藍隊計分（`blue/scoring-engine/checker.py`，每席 7 項漏洞修補檢查，5 公開＋2 隱藏加分題，每題 20 分）也沒有 API——每次重新檢查會把結果寫進 host 端的 `leaderboard_<target>.json`。[`src/rbcollector/blue_score_receiver.py`](src/rbcollector/blue_score_receiver.py) 直接輪詢那個目錄（跟 seat log receiver 同一套「讀 Metis 自己的檔案」模式），並套用 `checker.py` 自己在推分數進來賓容器前用的**同一套**洩題過濾：2 題隱藏加分題在 5 題公開題全過之前，`GET /blue-scores` 不會吐出來，這支 API 可以公開曝露。

@@ -45,6 +45,12 @@ services:
       SEAT_LOG_DIR: "/var/log/metis/seat"
       SEAT_LOG_POLL_INTERVAL: "1"
       LOG_LEVEL: "INFO"
+      # issue #62：跟 Metis 自己的 install.sh 同一個變數名稱（架構 §3.1
+      # 定址公式的 <X>，這台 VM 自己 IP 的最後一碼）。留空＝跟修這個之前
+      # 行為一樣（藍隊事件沒有 destination，事後應對比對不分隊伍）；多隊
+      # 演練要分隊伍歸因就要設，跟這台 VM 實際 IP 對齊，通常跟部署
+      # Metis 時算出來的 <X> 是同一個值。
+      NET_X: ${NET_X:-}
     volumes:
       - /var/log/metis/seat:/var/log/metis/seat:ro
     depends_on:

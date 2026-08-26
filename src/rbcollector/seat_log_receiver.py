@@ -82,6 +82,35 @@ def parse_command_line(line: str) -> dict[str, Any] | None:
     }
 
 
+# issue #62：Metis flat 部署的座位 IP 是純公式算出來的，不是動態表
+# （~/Metis/install.sh 的 seat_net()，經 VM 上真實資料核對過）：
+#   紅隊第 i 席（1-indexed）： 172.31.<X>.<10+i>
+#   藍隊第 i 席： 外網(a) 172.30.<X>.<8i+2>，內網(b) 172.29.<X>.<8i+3>
+# <X> 是 NET_X（這台 VM 自己 IP 的最後一碼）。blue-a 其實還有第三個位址
+# （172.29.<X>.<8i+2>，內網那側介面），這裡刻意不用它當 destination——
+# 那個位址只有紅隊已經先攻陷 blue-a、從裡面橫向移動時才連得到，紅隊從
+# 外面直接攻擊 blue-a 時打的一定是 172.30 這個對外位址，用它當代表值
+# 覆蓋率比較高。已知限制：這個罕見的「已經站穩 blue-a、內部再打一次
+# blue-a 自己」情境不會被這裡的比對覆蓋到。
+_BLUE_SEAT_RE = re.compile(r"^blue-([ab])-(\d+)$")
+# 只認藍隊私網段（172.29./172.30.），不是任意 IP——紅隊指令裡常出現的
+# 其他 IP（nc/scp 帶的攻擊者自己的 C2／外洩伺服器位址）跟藍隊座位完全
+# 無關，抓進來只會污染 destination 比對，不會提升覆蓋率。
+_BLUE_NET_IP_RE = re.compile(r"\b(172\.(?:29|30)\.\d{1,3}\.\d{1,3})\b")
+
+
+def blue_seat_destination(source: str, net_x: int) -> str | None:
+    """藍隊座位名稱（"blue-a-01"／"blue-b-01"）＋ NET_X 算出這席自己的
+    IP，套用上面 seat_net() 的公式。解析不出座位格式（非預期命名）回傳
+    None，呼叫端就不填 destination，不強行湊一個錯的值。"""
+    m = _BLUE_SEAT_RE.match(source)
+    if not m:
+        return None
+    role, i = m.group(1), int(m.group(2))
+    b = 8 * i
+    return f"172.30.{net_x}.{b + 2}" if role == "a" else f"172.29.{net_x}.{b + 3}"
+
+
 def red_payload_from_seat_log(parsed: dict[str, Any], filename: str) -> dict[str, Any]:
     """Build red team ingest payload from seat log entry."""
     payload: dict[str, Any] = {
@@ -91,16 +120,25 @@ def red_payload_from_seat_log(parsed: dict[str, Any], filename: str) -> dict[str
     if parsed.get("timestamp"):
         payload["observed_at"] = parsed["timestamp"]
 
-    # Extract target IP if present in command
-    ip_match = re.search(r"([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})", parsed["command"])
+    # issue #62：只抓藍隊網段（172.29./172.30.）的 IP 當攻擊目標，不是
+    # 隨便抓指令裡第一個看起來像 IP 的字串——舊版任意 IP 都收，會把
+    # nc/scp 帶的攻擊者自己 C2／外洩位址誤當成目標，見上方 module 註解。
+    ip_match = _BLUE_NET_IP_RE.search(parsed["command"])
     if ip_match:
         payload["target_ip"] = ip_match.group(1)
 
     return payload
 
 
-def blue_payload_from_seat_log(parsed: dict[str, Any], filename: str) -> dict[str, Any]:
-    """Build blue team ingest payload from seat log entry."""
+def blue_payload_from_seat_log(parsed: dict[str, Any], filename: str, net_x: int | None = None) -> dict[str, Any]:
+    """Build blue team ingest payload from seat log entry.
+
+    net_x：issue #62 後續——有給的話順便算出這席自己的 IP 填進
+    destination，讓 analysis.py 既有的 destination 比對邏輯（原本兩邊
+    都是空值、形同沒作用）能真的把事後應對比對限制在同一個藍隊座位的
+    範圍內，避免多隊演練互相誤配。沒給（None，預設值，向後相容舊部署）
+    就不填，行為跟修這個之前完全一樣。"""
+    source = Path(filename).stem  # e.g., "blue-a-monitor" from blue-a-monitor.cmd
     payload: dict[str, Any] = {
         "message": parsed["command"],
         # "source"，不是 "host"：這裡代表「哪個席位打的指令」，跟
@@ -108,10 +146,14 @@ def blue_payload_from_seat_log(parsed: dict[str, Any], filename: str) -> dict[st
         # 的 source 候選欄位是 source/producer/sensor，沒有 host——原本用
         # "host" 會被 BlueAdapter 的 destination 候選欄位撿走，變成「目標是
         # 誰」，跟語意剛好相反，畫面上也因此看不到實際席位名稱。
-        "source": Path(filename).stem,  # e.g., "blue-a-monitor" from blue-a-monitor.cmd
+        "source": source,
     }
     if parsed.get("timestamp"):
         payload["observed_at"] = parsed["timestamp"]
+    if net_x is not None:
+        destination = blue_seat_destination(source, net_x)
+        if destination:
+            payload["destination"] = destination
 
     return payload
 
@@ -158,11 +200,15 @@ def is_noise(command: str) -> bool:
     return False
 
 
-def ingest_seat_log_line(store: EventStore, team: str, filename: str, line: str) -> None:
+def ingest_seat_log_line(store: EventStore, team: str, filename: str, line: str, net_x: int | None = None) -> None:
     """Parse one seat log line and normalize + store it.
 
     A single bad line is logged and skipped rather than raising, to keep
     file monitoring resilient.
+
+    net_x：見 blue_payload_from_seat_log() 的說明，只有 team == "blue"
+    時用得到，紅隊那邊不需要（destination 是從指令內容解析出來的，跟
+    這台自己的 NET_X 無關）。
     """
     parsed = parse_command_line(line)
     if parsed is None:
@@ -178,7 +224,7 @@ def ingest_seat_log_line(store: EventStore, team: str, filename: str, line: str)
         payload = red_payload_from_seat_log(parsed, filename)
     elif team == "blue":
         adapter_normalize = blue.normalize
-        payload = blue_payload_from_seat_log(parsed, filename)
+        payload = blue_payload_from_seat_log(parsed, filename, net_x)
     else:
         logger.warning("unexpected team %r for file %s", team, filename)
         return
@@ -200,10 +246,14 @@ def ingest_seat_log_line(store: EventStore, team: str, filename: str, line: str)
 class SeatLogTailer:
     """Monitors a set of .cmd files in /var/log/metis/seat and tails new lines."""
 
-    def __init__(self, seat_log_dir: str, store: EventStore, poll_interval: float = DEFAULT_POLL_INTERVAL):
+    def __init__(
+        self, seat_log_dir: str, store: EventStore, poll_interval: float = DEFAULT_POLL_INTERVAL,
+        net_x: int | None = None,
+    ):
         self.seat_log_dir = Path(seat_log_dir)
         self.store = store
         self.poll_interval = poll_interval
+        self.net_x = net_x  # issue #62：見 ingest_seat_log_line() 的說明
         # Track file position (inode, size) to detect rotations
         self.file_state: dict[Path, tuple[int, int]] = {}  # path -> (inode, size)
         # Track open file handles for efficient tailing
@@ -270,7 +320,7 @@ class SeatLogTailer:
                 f.seek(last_pos)
                 for line in f:
                     try:
-                        ingest_seat_log_line(self.store, team, filepath.name, line)
+                        ingest_seat_log_line(self.store, team, filepath.name, line, self.net_x)
                     except Exception:
                         logger.exception("error ingesting seat log line from %s: %r", filepath.name, line[:200])
 
@@ -321,12 +371,13 @@ async def serve(
     seat_log_dir: str = DEFAULT_SEAT_LOG_DIR,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
     store: EventStore | None = None,
+    net_x: int | None = None,
 ) -> None:
     """Start the seat log receiver."""
     store = store or EventStore.from_env()
     store.ensure_schema()
 
-    tailer = SeatLogTailer(seat_log_dir, store, poll_interval)
+    tailer = SeatLogTailer(seat_log_dir, store, poll_interval, net_x)
     await tailer.run()
 
 
@@ -337,7 +388,12 @@ def main() -> None:
     )
     seat_log_dir = os.environ.get("SEAT_LOG_DIR", DEFAULT_SEAT_LOG_DIR)
     poll_interval = float(os.environ.get("SEAT_LOG_POLL_INTERVAL", str(DEFAULT_POLL_INTERVAL)))
-    asyncio.run(serve(seat_log_dir=seat_log_dir, poll_interval=poll_interval))
+    # issue #62：跟 Metis 自己的 install.sh 同一個環境變數名稱（架構
+    # §3.1 定址公式的 <X>）——沒設就是 None，藍隊事件不會有 destination，
+    # 行為退回這次修復之前的樣子，不會讓服務啟動失敗。
+    net_x_raw = os.environ.get("NET_X")
+    net_x = int(net_x_raw) if net_x_raw else None
+    asyncio.run(serve(seat_log_dir=seat_log_dir, poll_interval=poll_interval, net_x=net_x))
 
 
 if __name__ == "__main__":
