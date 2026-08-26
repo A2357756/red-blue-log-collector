@@ -135,15 +135,14 @@ def test_response_rejected_when_check_id_does_not_match_technique():
     assert row["detection_method"] is None
 
 
-def test_response_stays_loose_for_technique_without_known_check_mapping():
-    """SQL 注入（sqli-injection-burst）沒有對應到任何 checker.py 檢查
-    （related_check_ids 是空 tuple）——維持原本寬鬆判定，remediation
-    不管 check_id 是什麼都算數，不會因為做這個功能反而讓沒有對照表的
-    技術永遠配不上。"""
+def test_response_stays_loose_for_fully_unclassified_red_action():
+    """完全沒分類到任何規則的紅隊事件（tag 是 None）——維持修 issue #65
+    之前的舊行為：泛用回應關鍵字 + 任何 blue.remediation（不管 check_id
+    是什麼）都算數，不會因為做這個功能反而讓沒有分類的攻擊永遠配不上。"""
     events = [
         {
             "team": "red", "event_id": "r1", "observed_at": "2026-08-19T11:00:00+08:00",
-            "event_type": "red.action", "message": "sqlmap -u http://x/product?id=1 --batch",
+            "event_type": "red.action", "message": "這句話不會命中任何一條 detections.py 規則",
         },
         _cmdlog("2026-08-19T11:03:00+08:00", "iptables -A INPUT -j DROP"),
         {
@@ -155,6 +154,83 @@ def test_response_stays_loose_for_technique_without_known_check_mapping():
     row = result["correlations"][0]
     assert row["status"] == "hit"
     assert row["detection_method"] == "response"
+
+
+# issue #65 後續：沒有 checker.py 對照表的技術（多數規則），改用跟紅隊
+# 規則同一套「關鍵字啟發式」判斷藍隊是不是在處理，不用等 checker.py 的
+# remediation 事件（反正也不會有）。
+
+def test_response_requires_technique_specific_keyword_when_no_check_mapping():
+    """SQL 注入沒有對應的 checker.py 檢查，改用技術專屬關鍵字——單純
+    iptables 封鎖不代表注入點被修掉了，不該算數（即使窗內剛好有一筆
+    不相關的 blue.remediation，因為這個模式根本不看 remediation 事件）。"""
+    events = [
+        {
+            "team": "red", "event_id": "r1", "observed_at": "2026-08-19T11:00:00+08:00",
+            "event_type": "red.action", "message": "sqlmap -u http://x/product?id=1 --batch",
+        },
+        _cmdlog("2026-08-19T11:03:00+08:00", "iptables -A INPUT -j DROP"),
+    ]
+    result = summarize(events)
+    row = result["correlations"][0]
+    assert row["status"] == "visibility_gap"
+
+
+def test_response_hits_with_technique_specific_keyword_and_no_remediation_event():
+    """同上情境，這次藍隊真的打了 SQLi 專屬的修補指令（加參數化查詢）
+    ——不需要任何 blue.remediation 事件就該算 hit，因為 checker.py
+    根本沒有對應的檢查可以驗證。"""
+    events = [
+        {
+            "team": "red", "event_id": "r1", "observed_at": "2026-08-19T11:00:00+08:00",
+            "event_type": "red.action", "message": "sqlmap -u http://x/product?id=1 --batch",
+        },
+        _cmdlog("2026-08-19T11:03:00+08:00", "改成 prepared_statement 避免注入"),
+    ]
+    result = summarize(events)
+    row = result["correlations"][0]
+    assert row["status"] == "hit"
+    assert row["detection_method"] == "response"
+
+
+def test_response_uses_generic_tokens_when_rule_has_no_specific_keywords():
+    """port-scan-target 刻意不填 remediation_keywords（見 detections.py
+    的說明：封鎖來源本身就是對症的回應）——泛用回應關鍵字就該算數。"""
+    events = [
+        {
+            "team": "red", "event_id": "r1", "observed_at": "2026-08-19T11:00:00+08:00",
+            "event_type": "red.action", "message": "nmap -sS -p- 10.0.0.0/24",
+        },
+        _cmdlog("2026-08-19T11:03:00+08:00", "iptables -A INPUT -j DROP"),
+    ]
+    result = summarize(events)
+    row = result["correlations"][0]
+    assert row["status"] == "hit"
+    assert row["detection_method"] == "response"
+
+
+def test_response_does_not_double_claim_same_blue_event_across_two_red_events():
+    """issue #65 後續發現的既有缺口：一筆藍隊指令不該同時滿足兩個不相關
+    的攻擊。sqli-injection-burst／sqli-injection-burst-target 是同一個
+    技術的兩種攻擊語法（工具化／手動），remediation_keywords 清單完全
+    一樣（都是 SQLi 的修法）——這裡故意讓兩筆紅隊事件都能碰到同一筆
+    「加了 prepared_statement」的藍隊指令，只有先處理到的那筆該拿到它，
+    另一筆該落空，不能兩筆都算 hit。"""
+    events = [
+        {
+            "team": "red", "event_id": "r1", "observed_at": "2026-08-19T11:00:00+08:00",
+            "event_type": "red.action", "message": "sqlmap -u http://x/product?id=1 --batch",
+        },
+        {
+            "team": "red", "event_id": "r2", "observed_at": "2026-08-19T11:00:05+08:00",
+            "event_type": "red.action", "message": "curl \"http://x/product?id=1' union select null--\"",
+        },
+        _cmdlog("2026-08-19T11:03:00+08:00", "改成 prepared_statement 避免注入"),
+    ]
+    result = summarize(events)
+    hits = [r for r in result["correlations"] if r["status"] == "hit" and r["detection_method"] == "response"]
+    # 只有一筆紅隊事件該拿到這句修補指令，不是兩筆都拿到。
+    assert len(hits) == 1
 
 
 def test_shared_correlation_id_produces_hit_and_latency():

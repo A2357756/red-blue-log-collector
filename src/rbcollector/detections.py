@@ -93,12 +93,20 @@ class DetectionRule:
     # issue #65：這個技術對應 checker.py 哪幾項檢查（"vuln1"／"vuln3"
     # 這種前綴，跟 blue_score_receiver.py 的 _check_label() 拆字首用的
     # 是同一個慣例）。空 tuple（預設值，多數規則）代表沒有已知對應——
-    # 15 條規則裡只有 5 條有真的對應到 checker.py 的 7 項檢查，其餘是
+    # 18 條規則裡只有 7 條有真的對應到 checker.py 的 7 項檢查，其餘是
     # 純攻擊/偵查手法，判分題目裡沒有一項在驗證「這個有沒有被擋下來」。
-    # analysis.py 的事後應對比對只在這個欄位非空時才要求 check_id 對得
-    # 上，空的維持原本寬鬆的「時間/地點/關鍵字對得上就算」判定，不會
-    # 因為做這個功能反而讓沒有對應表的技術永遠配不上。
+    # analysis.py 的事後應對比對在這個欄位非空時要求 check_id 對得上；
+    # 空的話改看下面的 remediation_keywords。
     related_check_ids: tuple[str, ...] = ()
+    # issue #65 後續：沒有 checker.py 對照表的技術，用跟紅隊規則同一套
+    # 「關鍵字啟發式」抓藍隊修補動作——不是驗證真的修好了（沒有 checker.py
+    # 可以驗），只是「這句指令看起來像是在處理這個技術的攻擊」，跟紅隊
+    # 規則本身的證據力道是同一個等級。只在 related_check_ids 是空的規則
+    # 才有意義填這個（兩者互斥：有 checker.py 對照表就該信那個，不用猜）。
+    # 空 tuple 代表「沒有比泛用回應關鍵字更精確的動作」（例如埠掃描/外洩，
+    # 封鎖來源本身就是對症的回應，不需要更具體的東西），退回
+    # analysis.py 的泛用 _RESPONSE_TOKENS 判定。
+    remediation_keywords: tuple[str, ...] = ()
 
 
 #: 總共 18 條規則（issue #53 後續：拿實際攻擊工具語法驗證過一輪原本的
@@ -123,13 +131,21 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1190 Exploit Public-Facing Application：自動化 SQLi 工具。medium
     # 不是 high——sqlmap 掃描代表「正在嘗試」，這個系統沒有辦法確認資料
     # 真的被撈走，跟 port-scan/account-discovery 同樣屬於偵查/嘗試階段。
-    DetectionRule("sqli-injection-burst", "T1190", "medium", _message_contains("sqlmap")),
+    # issue #65 後續：沒有對應的 checker.py 檢查，remediation_keywords
+    # 用真正的修法（程式碼層面加參數化查詢／WAF 規則）而不是泛用的
+    # iptables 封鎖——單純封鎖來源 IP 不代表注入點被修掉了，跟這條規則
+    # 本身「只是嘗試，系統沒辦法確認真的得手」的證據力道邏輯一致。
+    DetectionRule(
+        "sqli-injection-burst", "T1190", "medium", _message_contains("sqlmap"),
+        remediation_keywords=("waf", "mod_security", "prepared_statement", "parameterized", "escape_string"),
+    ),
     # T1190：手動打 SQLi payload（不靠工具，直接在請求裡塞注入字串）。
     # 同上，跟 sqli-injection-burst 是同一個技術、同樣的證據力道，
     # severity 要一致，不能自動化工具 medium、手動打反而 high。
     DetectionRule(
         "sqli-injection-burst-target", "T1190", "medium",
         _any(_message_contains("' or '1'='1"), _message_contains("union select")),
+        remediation_keywords=("waf", "mod_security", "prepared_statement", "parameterized", "escape_string"),
     ),
     # T1110 Brute Force：hydra/medusa/ncrack 打 SSH。單次呼叫可能只是
     # 測試連線，同一來源短時間內重複呼叫才算——保留原本的窗口/門檻機制。
@@ -137,6 +153,9 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
         "ssh-brute-force", "T1110", "medium",
         _all(_message_contains("ssh"), _any(_message_contains("hydra"), _message_contains("medusa"), _message_contains("ncrack"))),
         threshold=1,
+        # issue #65 後續：典型對策是裝 fail2ban、關掉密碼登入、鎖帳號——
+        # 跟泛用的封鎖關鍵字不同，這幾個更精確對應到「處理暴力破解」。
+        remediation_keywords=("fail2ban", "passwordauthentication no", "denyhosts", "usermod -l", "passwd -l"),
     ),
     # T1505 Server Software Component：webshell 工具、明講的 webshell 檔名，
     # 或（issue #53 後續驗證發現原本太窄）curl -F 這類上傳語法裡帶
@@ -172,11 +191,20 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # medium 不是 high——這條規則自己原本就留白（見上方 module docstring
     # 的「刻意留白的偵測落差」）：只判定「讀到」metadata，不判定「這樣
     # 讀到的憑證被實際使用」，證據力道跟 sqli-injection-burst 是同一等級。
-    DetectionRule("egress-anomaly-target", "T1552", "medium", _any(_message_contains("169.254.169.254"), _message_contains("meta-data"))),
+    DetectionRule(
+        "egress-anomaly-target", "T1552", "medium",
+        _any(_message_contains("169.254.169.254"), _message_contains("meta-data")),
+        # issue #65 後續：藍隊處理這個攻擊時通常會在自己的指令裡提到同一個
+        # metadata 位址（例如寫進 iptables 規則封鎖它），這個位址本身出現
+        # 在藍隊訊息裡就是夠精確的訊號，不用另外要求搭配泛用封鎖關鍵字。
+        remediation_keywords=("169.254.169.254",),
+    ),
     # T1059 Command and Scripting Interpreter：拿到執行環境的常見反彈 shell 語法
     DetectionRule(
         "command-injection-target", "T1059", "high",
         _any(_message_contains("nc -e"), _message_contains("bash -i"), _message_contains("/bin/sh -i")),
+        # issue #65 後續：典型對策是砍掉惡意程序。
+        remediation_keywords=("kill -9", "pkill"),
     ),
     # T1053 Scheduled Task/Job：改寫 root 排程腳本
     # （對應 Metis 藍隊第 05 關：root 排程腳本可被任意改寫）
@@ -194,10 +222,17 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     # T1087 Account Discovery：短時間內掃很多不同 id 的同一類端點——
     # 只判定「掃很多」，不判定「讀到不該讀的資料」，是刻意留白（見上方 docstring）。
     # 路徑前綴 "/students/" 沿用舊場景命名，實際 Metis 端點名稱未知，同樣待驗證。
-    DetectionRule("account-discovery-target", "T1087", "medium", _destination_startswith("/students/"), threshold=5),
+    DetectionRule(
+        "account-discovery-target", "T1087", "medium", _destination_startswith("/students/"), threshold=5,
+        # issue #65 後續：典型對策是加速率限制/鎖定機制。
+        remediation_keywords=("fail2ban", "rate", "lockout"),
+    ),
     # T1059：取得執行環境後常見的 exec one-liner，跟 command-injection-target
     # 分開抓是因為這條是「拿到殼之後跑腳本」而不是「取得殼本身」
-    DetectionRule("falco-command-exec", "T1059", "high", _any(_message_contains("python -c"), _message_contains("perl -e"))),
+    DetectionRule(
+        "falco-command-exec", "T1059", "high", _any(_message_contains("python -c"), _message_contains("perl -e")),
+        remediation_keywords=("kill -9", "pkill"),  # 同 command-injection-target，都是砍掉惡意程序
+    ),
     # T1005 Data from Local System：讀取密碼／憑證檔案。issue #65：原本
     # 一條規則吃 5 個關鍵字，但只有 3 個真的對應到 checker.py 的具體檢查
     # （每個各對應不同一項），要各自結構化比對就不能再共用一條規則、
@@ -220,11 +255,16 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule(
         "falco-sensitive-file", "T1005", "high",
         _any(_message_contains("id_rsa"), _message_contains("db_password")),
+        # issue #65 後續：典型對策是輪替憑證（重新產生金鑰、改密碼）。
+        remediation_keywords=("ssh-keygen", "passwd "),
     ),
     # T1595 Active Scanning：埠掃描/服務探測——issue #53 後續補的，之前
     # 前端 TECHNIQUE_LABELS 已經有這個標籤，但完全沒規則會產生它，實測
     # nmap 掃描全部落進「未分類攻擊」。severity 定 medium（純偵查動作，
     # 不是已經在利用漏洞），跟 account-discovery 同一個等級。
+    # issue #65 後續：刻意不填 remediation_keywords——封鎖掃描來源本身
+    # 就是對埠掃描完整且對症的回應，不像 SQLi 那種「封鎖 IP 不代表漏洞
+    # 被修掉」，不需要比泛用的 _RESPONSE_TOKENS 更精確的動作。
     DetectionRule("port-scan-target", "T1595", "medium", _any(_message_contains("nmap"), _message_contains("masscan"))),
     # T1021 Remote Services：橫向移動——同樣是前端有標籤、規則掛零的
     # 缺口。"ssh " 帶尾隨空白是刻意的，跟 hydra 那種 "ssh://" 語法（沒有
@@ -234,10 +274,15 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
     DetectionRule(
         "lateral-movement-target", "T1021", "medium",
         _any(_message_contains("ssh "), _message_contains("smbclient"), _message_contains("psexec"), _message_contains("docker exec")),
+        # issue #65 後續：典型對策是撤銷/清除 SSH 授權金鑰，切斷橫向移動
+        # 用的那條路徑。
+        remediation_keywords=("authorized_keys", "revoke"),
     ),
     # T1048 Exfiltration Over Alternative Protocol：外洩——同樣是前端有
     # 標籤、規則掛零的缺口。curl -T 是上傳語法（跟 T1505 用的 curl -F
     # 語法不同，不會互相搶命中）。
+    # issue #65 後續：刻意不填 remediation_keywords，理由同 port-scan-target
+    # ——封鎖對外連線本身就是對症的回應。
     DetectionRule("exfiltration-target", "T1048", "high", _any(_message_contains("scp "), _message_contains("rsync"), _message_contains("curl -t"))),
     # T1611 Escape to Host：容器逃逸——issue #53 後續補的，對應藍隊教練
     # 手冊 vuln7（docker socket 逃逸修復，checker.py 的隱藏加分題）——

@@ -143,23 +143,43 @@ each Red event:
    path 1 doesn't produce a `hit`. Looks **5 minutes forward** from the
    Red event (a separate, wider window from path 1's 30s — deliberately
    not just "path 1 with a bigger number", to avoid diluting real-time
-   detection accuracy) for **both** of: (a) a Blue cmdlog line containing
-   a response keyword (`chmod`, `chown`, `iptables`, `ufw`,
-   `firewall-cmd`, `nft `, `drop`, `deny`, `block`, `rm -f`,
-   `delete from`, `sudoers`), and (b) a `blue.remediation` event (emitted
-   by `blue_score_receiver.py` when a checker.py vulnerability check
-   flips fail→pass). Both signals are required — the keyword alone might
-   be a typo'd command that didn't actually fix anything; the
-   remediation event alone doesn't prove it's related to this Red action.
-   issue #65: when the Red event's classified technique has a known
-   correspondence to one or more checker.py checks
-   (`DetectionRule.related_check_ids` in `detections.py`, non-empty for
-   only 5 of the 18 rules — most attack techniques don't map to any of
-   the 7 checks at all), the candidate `blue.remediation` event's
-   `metadata.check_id` must be one of those checks, not just any
-   remediation in the window. Techniques with no known mapping keep the
-   original loose behavior (any remediation counts) — this deliberately
-   doesn't try to force a match where none is known to exist.
+   detection accuracy). Which signals are required depends on the Red
+   event's classified technique (`DetectionRule` in `detections.py`),
+   in three tiers:
+   1. **`related_check_ids` non-empty** (only 7 of the 18 rules — the
+      techniques that map to a specific checker.py check) — requires
+      **both** a Blue cmdlog line containing a generic response keyword
+      (`chmod`, `chown`, `iptables`, `ufw`, `firewall-cmd`, `nft `,
+      `drop`, `deny`, `block`, `rm -f`, `delete from`, `sudoers`) *and* a
+      `blue.remediation` event (emitted by `blue_score_receiver.py` when
+      a checker.py check flips fail→pass) whose `metadata.check_id` is
+      one of `related_check_ids` — not just any remediation in the
+      window. Both signals are required — the keyword alone might be a
+      typo'd command that didn't actually fix anything; the remediation
+      event alone doesn't prove it's related to this Red action or the
+      right check.
+   2. **`related_check_ids` empty but the technique classified**
+      (issue #65 follow-up; most rules — checker.py has no check to
+      verify these, so no `blue.remediation` event will ever exist for
+      them) — requires only a Blue cmdlog line containing the technique's
+      `remediation_keywords` (e.g. SQLi needs `prepared_statement`/`waf`,
+      not a generic `iptables` block — see `docs/DETECTION_RULES.md` for
+      the full per-rule list). Rules with an empty `remediation_keywords`
+      tuple (`port-scan-target`, `exfiltration-target` — blocking the
+      source is itself the correct response) fall back to the generic
+      response-keyword list instead. No `blue.remediation` event is
+      required or checked in this tier — same evidentiary strength as
+      the Red-side keyword rules themselves, not a verified fix.
+   3. **Red event not classified by any rule at all** — keeps the
+      original pre-issue-#65 loose behavior: a generic response-keyword
+      cmdlog line *and* any `blue.remediation` event in the window
+      (regardless of `check_id`) both required.
+   A Blue event (cmdlog line or remediation event) claimed by one Red
+   event's match cannot be reused by another — this matters because some
+   `remediation_keywords` overlap across rules (e.g. `fail2ban` appears
+   in both `ssh-brute-force` and `account-discovery-target`), and without
+   this, a single Blue command could otherwise satisfy two unrelated Red
+   events at once.
 3. **No match on either path** → `visibility_gap` if there was no Blue
    event nearby at all, `detection_gap` if something matched on timing
    but wasn't recognized as a detection/response.

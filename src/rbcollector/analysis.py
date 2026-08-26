@@ -11,6 +11,9 @@ from rbcollector.detections import DETECTION_RULES, evaluate_detections
 # 反查，不是另外編一份——規則本身的 related_check_ids 才是唯一出處，避免
 # 這裡跟 detections.py 各寫一份、之後改規則忘記同步。
 _RELATED_CHECK_IDS_BY_RULE: dict[str, tuple[str, ...]] = {r.id: r.related_check_ids for r in DETECTION_RULES}
+# issue #65 後續：技術（規則 id）→ 沒有 checker.py 對照表時要用的專屬
+# 修補關鍵字，同樣從 DETECTION_RULES 反查。
+_REMEDIATION_KEYWORDS_BY_RULE: dict[str, tuple[str, ...]] = {r.id: r.remediation_keywords for r in DETECTION_RULES}
 
 
 def correlate(events: list[dict[str, Any]], technique_hits: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -64,9 +67,16 @@ def correlate(events: list[dict[str, Any]], technique_hits: dict[str, dict[str, 
         # issue #65：這次紅隊技術如果有對應到 checker.py 的檢查
         # （related_check_ids 非空），要求配到的 remediation 是那幾項
         # 檢查其中之一，不能隨便補一項不相關的漏洞就算應對了這次攻擊。
+        # issue #65 後續：完全沒分類到規則（tag 是 None）才傳 None 給
+        # remediation_keywords，觸發 _find_response_action() 的第 3 種
+        # 模式（維持修這個之前的舊行為）；有分類到規則就一定傳一個
+        # tuple（即使是空的），代表「這次不用等 checker.py 的
+        # remediation 事件，看技術專屬關鍵字（或退回泛用關鍵字）就好」。
         tag = technique_hits.get(red.get("event_id"))
-        required_check_ids = _RELATED_CHECK_IDS_BY_RULE.get(tag["rule_id"], ()) if tag else ()
-        response = _find_response_action(red, blues, required_check_ids)
+        rule_id = tag["rule_id"] if tag else None
+        required_check_ids = _RELATED_CHECK_IDS_BY_RULE.get(rule_id, ()) if rule_id else ()
+        remediation_keywords = _REMEDIATION_KEYWORDS_BY_RULE.get(rule_id, ()) if rule_id else None
+        response = _find_response_action(red, blues, required_check_ids, remediation_keywords, claimed_blue_ids)
         if response is not None:
             results.append({
                 "red": red,
@@ -76,18 +86,18 @@ def correlate(events: list[dict[str, Any]], technique_hits: dict[str, dict[str, 
                 "detection_method": "response",
             })
             _claim(response)
-            # 這筆紅隊事件能配對到事後應對，代表窗口內至少有一筆符合
-            # required_check_ids 的 blue.remediation 成立（見
-            # _find_response_action 的 _remediation_matches 檢查）——只
-            # 標記真的符合條件的那幾筆已使用，不是窗內任何 remediation
-            # 都標記：不然沒對應到這次攻擊的別項檢查也會被錯誤標成
-            # 「已用掉」，之後別的紅隊事件或「藍隊自主修補」段落就配不到它。
-            for candidate in blues:
-                if not _is_remediation_event(candidate) or not _within_response_window(red.get("observed_at"), candidate):
-                    continue
-                if required_check_ids and (candidate.get("metadata") or {}).get("check_id") not in required_check_ids:
-                    continue
-                _claim(candidate)
+            # 只有「這次判定其實靠著 blue.remediation 事件」的兩種模式
+            # （required_check_ids 非空，或完全沒分類到規則）才需要把用到
+            # 的 remediation 標記已使用；issue #65 後續的技術專屬關鍵字
+            # 模式（rule_id 有值但 required_check_ids 是空的）根本沒有
+            # remediation 事件參與判定，不用也不該標記任何東西。
+            if required_check_ids or rule_id is None:
+                for candidate in blues:
+                    if not _is_remediation_event(candidate) or not _within_response_window(red.get("observed_at"), candidate):
+                        continue
+                    if required_check_ids and (candidate.get("metadata") or {}).get("check_id") not in required_check_ids:
+                        continue
+                    _claim(candidate)
         else:
             results.append(fallback)
 
@@ -232,35 +242,55 @@ def _within_response_window(anchor_observed_at: Any, blue: dict[str, Any]) -> bo
 
 def _find_response_action(
     red: dict[str, Any], blues: list[dict[str, Any]], required_check_ids: tuple[str, ...] = (),
+    remediation_keywords: tuple[str, ...] | None = None, claimed_ids: set[int] = frozenset(),
 ) -> dict[str, Any] | None:
-    """5 分鐘窗口內找「cmdlog 關鍵字 + checker.py 驗證」兩種訊號都成立的
-    事後應對（issue #33）。只在紅隊行動之後（不含之前）的窗口內找，不是
-    找「最近的任意事件」——那是 _find_match() 在做的事，這裡要更嚴格，
-    因為窗口寬很多，隨便配對到不相關指令的風險更高。
+    """5 分鐘窗口內找「cmdlog 看起來在處理」的事後應對（issue #33）。只在
+    紅隊行動之後（不含之前）的窗口內找，不是找「最近的任意事件」——那是
+    _find_match() 在做的事，這裡要更嚴格，因為窗口寬很多，隨便配對到不
+    相關指令的風險更高。
 
-    兩種訊號都要存在，單靠其中一種都不夠可靠：cmdlog 命中關鍵字只代表
-    「看起來在處理」（可能打錯指令、改錯檔案，根本沒修好）；
-    blue.remediation 只代表「有東西修好了」（不知道是不是跟這次紅隊行動
-    有關）。兩者在同一個窗口內都出現，才有理由相信是同一次事件。
+    回傳 cmdlog 那筆（不是 remediation 那筆，如果有的話）：它的時間點
+    通常比 checker.py 驗證完成的時間早，latency 算的是「藍隊開始處理」
+    而不是「checker.py 確認修好」，比較符合「反應時間」的直覺。
 
-    回傳 cmdlog 那筆（不是 remediation 那筆）：它的時間點通常比
-    checker.py 驗證完成的時間早，latency 算的是「藍隊開始處理」而不是
-    「checker.py 確認修好」，比較符合「反應時間」的直覺。
+    三種模式，呼叫端（correlate()）依這次紅隊事件的分類結果決定用哪種：
 
-    required_check_ids（issue #65）：這次紅隊技術有對應到 checker.py
-    哪幾項檢查（DetectionRule.related_check_ids，呼叫端從
-    evaluate_detections() 的結果反查出來），非空時窗內至少要有一筆
-    check_id 落在這個集合裡的 blue.remediation 才算數——不能隨便補一項
-    不相關的檢查就算應對了這次攻擊。空 tuple（多數技術沒有已知對應，
-    見 detections.py 的 DetectionRule.related_check_ids 說明）維持原本
-    「任何 remediation 都算」的寬鬆判定，不會因為做這個功能反而讓沒有
-    對照表的技術永遠配不上。
+    1. `required_check_ids` 非空（issue #65，技術有對應到 checker.py
+       檢查）：cmdlog 命中泛用回應關鍵字（_RESPONSE_TOKENS）**且**窗內
+       至少有一筆 check_id 落在這個集合裡的 blue.remediation——兩種
+       訊號都要存在，單靠其中一種都不夠可靠：cmdlog 命中只代表「看起來
+       在處理」（可能打錯指令、改錯檔案，根本沒修好）；remediation
+       只代表「有東西修好了」（不確定是不是同一項）。不能隨便補一項
+       不相關的檢查就算應對了這次攻擊。
+    2. `remediation_keywords` 不是 None（issue #65 後續，技術有分類到
+       規則但沒有對應的 checker.py 檢查——大多數技術屬於這類，沒有
+       判分題目在驗證「這個有沒有被擋下來」，沒有 remediation 事件可以
+       等）：只看 cmdlog 有沒有命中這個技術專屬的修補關鍵字（非空 tuple
+       時）或泛用回應關鍵字（空 tuple，見 detections.py 的
+       port-scan-target／exfiltration-target 說明：封鎖來源本身就是
+       對症的回應，不需要更精確的動作）——不要求任何 remediation 事件，
+       跟紅隊規則本身同一種「關鍵字啟發式」證據力道，不是驗證真的修好。
+    3. 都不給（`remediation_keywords` 維持預設 `None`，這次紅隊事件
+       完全沒分類到任何規則）：維持修 issue #65 之前的舊行為——cmdlog
+       命中泛用回應關鍵字，且窗內至少有一筆任意 blue.remediation（不管
+       哪一項）。沒有技術資訊可以縮小範圍，只能用最寬鬆但仍然要求
+       「真的驗證過修好了」這個訊號的判定。
+
+    claimed_ids（issue #65 後續）：已經被別的紅隊事件用掉的藍隊事件
+    （id(event) 當 key）。一筆藍隊指令/remediation 只能算一次應對——不
+    然像 "fail2ban" 這種同時出現在 ssh-brute-force／account-discovery-
+    target 兩份 remediation_keywords 清單裡的字，可能同時「滿足」兩個
+    不相關的攻擊。這是修這個之前就存在的缺口（correlate() 原本只在
+    「藍隊自主修補」那段查 claimed_blue_ids，事後應對這條路徑完全沒接
+    進去），這次順便補上，不只是給新加的關鍵字用。
     """
     red_time = _parse(red.get("observed_at"))
     if red_time is None:
         return None
 
     def _delta_in_window(blue: dict[str, Any]) -> float | None:
+        if id(blue) in claimed_ids:
+            return None
         if red.get("source_ip") and blue.get("source_ip") and red.get("source_ip") != blue.get("source_ip"):
             return None
         if red.get("destination") and blue.get("destination") and red.get("destination") != blue.get("destination"):
@@ -273,25 +303,30 @@ def _find_response_action(
             return None
         return delta
 
-    def _remediation_matches(blue: dict[str, Any]) -> bool:
-        if not _is_remediation_event(blue):
-            return False
-        if _delta_in_window(blue) is None:
-            return False
-        if required_check_ids and (blue.get("metadata") or {}).get("check_id") not in required_check_ids:
-            return False
-        return True
-
-    has_remediation = any(_remediation_matches(b) for b in blues)
-    if not has_remediation:
-        return None
+    if required_check_ids:
+        def _remediation_matches(blue: dict[str, Any]) -> bool:
+            if not _is_remediation_event(blue) or _delta_in_window(blue) is None:
+                return False
+            return (blue.get("metadata") or {}).get("check_id") in required_check_ids
+        if not any(_remediation_matches(b) for b in blues):
+            return None
+        response_tokens = _RESPONSE_TOKENS
+    elif remediation_keywords is not None:
+        response_tokens = remediation_keywords or _RESPONSE_TOKENS
+    else:
+        def _remediation_matches(blue: dict[str, Any]) -> bool:
+            return _is_remediation_event(blue) and _delta_in_window(blue) is not None
+        if not any(_remediation_matches(b) for b in blues):
+            return None
+        response_tokens = _RESPONSE_TOKENS
 
     best: tuple[float, dict[str, Any]] | None = None
     for candidate in blues:
-        if not _is_response_action(candidate):
-            continue
         delta = _delta_in_window(candidate)
         if delta is None:
+            continue
+        message = str(candidate.get("message") or "").lower()
+        if not any(token in message for token in response_tokens):
             continue
         if best is None or delta < best[0]:
             best = (delta, candidate)
